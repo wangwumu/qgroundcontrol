@@ -104,8 +104,8 @@ typedef struct __mavlink_weather_forecast_t {
 }
 #endif
 
-static inline uint16_t mavlink_msg_weather_forecast_pack(
-    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+static inline uint16_t mavlink_msg_weather_forecast_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
     int32_t latitude, int32_t longitude, int32_t altitude,
     uint32_t valid_from, uint32_t valid_to,
     uint8_t weather_type, uint8_t severity, uint8_t confidence,
@@ -151,10 +151,28 @@ static inline uint16_t mavlink_msg_weather_forecast_pack(
 #endif
 
     msg->msgid = MAVLINK_MSG_ID_WEATHER_FORECAST;
-    return mavlink_finalize_message(msg, system_id, component_id,
-                                    MAVLINK_MSG_ID_WEATHER_FORECAST_MIN_LEN,
-                                    MAVLINK_MSG_ID_WEATHER_FORECAST_LEN,
-                                    MAVLINK_MSG_ID_WEATHER_FORECAST_CRC);
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_WEATHER_FORECAST_MIN_LEN,
+                                         MAVLINK_MSG_ID_WEATHER_FORECAST_LEN,
+                                         MAVLINK_MSG_ID_WEATHER_FORECAST_CRC);
+}
+
+/// 兼容入口：沿用 MAVLINK_COMM_0。真实上行发送必须走 `_pack_chan(link->mavlinkChannel(), …)`——
+/// 帧头 seq 取的是打包信道自己的计数器，用错信道会让接收端（PX4 解密后所有上行帧同属一个
+/// sysid/compid）把两个计数器的交错当成回退缺口（61129.0 mavlink_devices §2.14）。
+static inline uint16_t mavlink_msg_weather_forecast_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+    int32_t latitude, int32_t longitude, int32_t altitude,
+    uint32_t valid_from, uint32_t valid_to,
+    uint8_t weather_type, uint8_t severity, uint8_t confidence,
+    uint16_t wind_speed, uint16_t wind_direction,
+    int16_t temperature, uint16_t rainfall, uint16_t visibility,
+    const char *description)
+{
+    return mavlink_msg_weather_forecast_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg,
+        latitude, longitude, altitude, valid_from, valid_to,
+        weather_type, severity, confidence,
+        wind_speed, wind_direction, temperature, rainfall, visibility, description);
 }
 
 static inline uint16_t mavlink_msg_weather_forecast_encode(
@@ -318,8 +336,8 @@ typedef struct __mavlink_alternate_landing_t {
 }
 #endif
 
-static inline uint16_t mavlink_msg_alternate_landing_pack(
-    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+static inline uint16_t mavlink_msg_alternate_landing_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
     const char *site_id, int32_t latitude, int32_t longitude, int32_t altitude,
     uint8_t site_type, uint8_t priority,
     uint16_t runway_length, uint16_t runway_heading,
@@ -358,10 +376,23 @@ static inline uint16_t mavlink_msg_alternate_landing_pack(
 #endif
 
     msg->msgid = MAVLINK_MSG_ID_ALTERNATE_LANDING;
-    return mavlink_finalize_message(msg, system_id, component_id,
-                                    MAVLINK_MSG_ID_ALTERNATE_LANDING_MIN_LEN,
-                                    MAVLINK_MSG_ID_ALTERNATE_LANDING_LEN,
-                                    MAVLINK_MSG_ID_ALTERNATE_LANDING_CRC);
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_ALTERNATE_LANDING_MIN_LEN,
+                                         MAVLINK_MSG_ID_ALTERNATE_LANDING_LEN,
+                                         MAVLINK_MSG_ID_ALTERNATE_LANDING_CRC);
+}
+
+static inline uint16_t mavlink_msg_alternate_landing_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+    const char *site_id, int32_t latitude, int32_t longitude, int32_t altitude,
+    uint8_t site_type, uint8_t priority,
+    uint16_t runway_length, uint16_t runway_heading,
+    uint8_t surface_condition, uint32_t distance_from_current,
+    const char *description)
+{
+    return mavlink_msg_alternate_landing_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg,
+        site_id, latitude, longitude, altitude, site_type, priority,
+        runway_length, runway_heading, surface_condition, distance_from_current, description);
 }
 
 static inline uint16_t mavlink_msg_alternate_landing_encode(
@@ -479,8 +510,8 @@ typedef struct __mavlink_sensor_ctrl_t {
 }
 #endif
 
-static inline uint16_t mavlink_msg_sensor_ctrl_pack(
-    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+static inline uint16_t mavlink_msg_sensor_ctrl_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
     uint8_t target_system, uint8_t target_component,
     uint8_t sensor_id, uint8_t command)
 {
@@ -504,10 +535,19 @@ static inline uint16_t mavlink_msg_sensor_ctrl_pack(
 #endif
 
     msg->msgid = MAVLINK_MSG_ID_SENSOR_CTRL;
-    return mavlink_finalize_message(msg, system_id, component_id,
-                                    MAVLINK_MSG_ID_SENSOR_CTRL_MIN_LEN,
-                                    MAVLINK_MSG_ID_SENSOR_CTRL_LEN,
-                                    MAVLINK_MSG_ID_SENSOR_CTRL_CRC);
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_SENSOR_CTRL_MIN_LEN,
+                                         MAVLINK_MSG_ID_SENSOR_CTRL_LEN,
+                                         MAVLINK_MSG_ID_SENSOR_CTRL_CRC);
+}
+
+static inline uint16_t mavlink_msg_sensor_ctrl_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+    uint8_t target_system, uint8_t target_component,
+    uint8_t sensor_id, uint8_t command)
+{
+    return mavlink_msg_sensor_ctrl_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg,
+        target_system, target_component, sensor_id, command);
 }
 
 static inline uint16_t mavlink_msg_sensor_ctrl_encode(
@@ -609,8 +649,8 @@ typedef struct __mavlink_video_ctrl_t {
 }
 #endif
 
-static inline uint16_t mavlink_msg_video_ctrl_pack(
-    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+static inline uint16_t mavlink_msg_video_ctrl_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
     uint8_t target_system, uint8_t target_component,
     uint8_t camera_id, uint8_t command,
     uint16_t resolution_w, uint16_t resolution_h,
@@ -646,10 +686,22 @@ static inline uint16_t mavlink_msg_video_ctrl_pack(
 #endif
 
     msg->msgid = MAVLINK_MSG_ID_VIDEO_CTRL;
-    return mavlink_finalize_message(msg, system_id, component_id,
-                                    MAVLINK_MSG_ID_VIDEO_CTRL_MIN_LEN,
-                                    MAVLINK_MSG_ID_VIDEO_CTRL_LEN,
-                                    MAVLINK_MSG_ID_VIDEO_CTRL_CRC);
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_VIDEO_CTRL_MIN_LEN,
+                                         MAVLINK_MSG_ID_VIDEO_CTRL_LEN,
+                                         MAVLINK_MSG_ID_VIDEO_CTRL_CRC);
+}
+
+static inline uint16_t mavlink_msg_video_ctrl_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+    uint8_t target_system, uint8_t target_component,
+    uint8_t camera_id, uint8_t command,
+    uint16_t resolution_w, uint16_t resolution_h,
+    uint8_t framerate, uint16_t bitrate_kbps, const char *codec)
+{
+    return mavlink_msg_video_ctrl_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg,
+        target_system, target_component, camera_id, command,
+        resolution_w, resolution_h, framerate, bitrate_kbps, codec);
 }
 
 static inline uint16_t mavlink_msg_video_ctrl_encode(
@@ -853,8 +905,8 @@ typedef struct __mavlink_emergency_landing_cmd_t {
 /// @note `task_no` 必须指向**至少 16 个可读字节**（与 `_mav_put_char_array` 的 memcpy
 ///       一致，不要求 NUL 结尾）。不足 16 字节的缓冲或 nullptr 会越界读 —— 调用方必须先
 ///       补齐到定长（`VTOLExtensions::sendEmergencyLandingCmd` 用 `QByteArray::resize`）。
-static inline uint16_t mavlink_msg_emergency_landing_cmd_pack(
-    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+static inline uint16_t mavlink_msg_emergency_landing_cmd_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
     int32_t latitude, int32_t longitude, int32_t altitude,
     uint32_t timestamp, const char *task_no, uint8_t reason)
 {
@@ -871,10 +923,19 @@ static inline uint16_t mavlink_msg_emergency_landing_cmd_pack(
     memcpy(_MAV_PAYLOAD_NON_CONST(msg), buf, MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_LEN);
 
     msg->msgid = MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD;
-    return mavlink_finalize_message(msg, system_id, component_id,
-                                    MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_MIN_LEN,
-                                    MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_LEN,
-                                    MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_CRC);
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_MIN_LEN,
+                                         MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_LEN,
+                                         MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_CRC);
+}
+
+static inline uint16_t mavlink_msg_emergency_landing_cmd_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg,
+    int32_t latitude, int32_t longitude, int32_t altitude,
+    uint32_t timestamp, const char *task_no, uint8_t reason)
+{
+    return mavlink_msg_emergency_landing_cmd_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg,
+        latitude, longitude, altitude, timestamp, task_no, reason);
 }
 
 static inline uint16_t mavlink_msg_emergency_landing_cmd_encode(

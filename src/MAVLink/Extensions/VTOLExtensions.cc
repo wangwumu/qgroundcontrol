@@ -74,7 +74,8 @@ void VTOLExtensions::sendWeatherForecast(
     descBytes.resize(MAVLINK_MSG_WEATHER_FORECAST_FIELD_DESCRIPTION_LEN, '\0');
 
     mavlink_message_t msg;
-    mavlink_msg_weather_forecast_pack(
+    mavlink_msg_weather_forecast_pack_chan(
+        sharedLink->mavlinkChannel(),
         static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
         MAVLinkProtocol::getComponentId(),
         &msg,
@@ -123,7 +124,8 @@ void VTOLExtensions::sendAlternateLanding(
     descBytes.resize(MAVLINK_MSG_ALTERNATE_LANDING_FIELD_DESCRIPTION_LEN, '\0');
 
     mavlink_message_t msg;
-    mavlink_msg_alternate_landing_pack(
+    mavlink_msg_alternate_landing_pack_chan(
+        sharedLink->mavlinkChannel(),
         static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
         MAVLinkProtocol::getComponentId(),
         &msg,
@@ -157,7 +159,8 @@ void VTOLExtensions::sendSensorCtrl(
     }
 
     mavlink_message_t msg;
-    mavlink_msg_sensor_ctrl_pack(
+    mavlink_msg_sensor_ctrl_pack_chan(
+        sharedLink->mavlinkChannel(),
         static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
         MAVLinkProtocol::getComponentId(),
         &msg,
@@ -210,7 +213,8 @@ bool VTOLExtensions::sendEmergencyLandingCmd(
     taskBytes.resize(MAVLINK_MSG_EMERGENCY_LANDING_CMD_FIELD_TASK_NO_LEN, '\0');
 
     mavlink_message_t msg;
-    mavlink_msg_emergency_landing_cmd_pack(
+    mavlink_msg_emergency_landing_cmd_pack_chan(
+        sharedLink->mavlinkChannel(),
         static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
         MAVLinkProtocol::getComponentId(),
         &msg,
@@ -246,7 +250,8 @@ void VTOLExtensions::sendVideoCtrl(
     codecBytes.resize(MAVLINK_MSG_VIDEO_CTRL_FIELD_CODEC_LEN, '\0');
 
     mavlink_message_t msg;
-    mavlink_msg_video_ctrl_pack(
+    mavlink_msg_video_ctrl_pack_chan(
+        sharedLink->mavlinkChannel(),
         static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
         MAVLinkProtocol::getComponentId(),
         &msg,
