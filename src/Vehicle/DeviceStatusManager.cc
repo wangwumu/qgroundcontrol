@@ -1,17 +1,15 @@
 #include "DeviceStatusManager.h"
 
-#include <algorithm>
-
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QVariantMap>
-
-#include "QGCLoggingCategory.h"
+#include <algorithm>
 
 #include "Extensions/VTOLSafetyMessages.h"
+#include "QGCLoggingCategory.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 
@@ -20,13 +18,13 @@ QGC_LOGGING_CATEGORY(DeviceStatusManagerLog, "Vehicle.DeviceStatus")
 namespace {
 
 constexpr int kSummaryPayloadLen = 23;
-constexpr int kRespHeaderLen     = 15;
-constexpr int kPayloadLen        = 227;
-constexpr quint8 kInstanceAll    = 0xFF;
+constexpr int kRespHeaderLen = 15;
+constexpr int kPayloadLen = 227;
+constexpr quint8 kInstanceAll = 0xFF;
 
 // SUMMARY flags（03 §3.2）
-constexpr quint8 kFlagFullSnapshot    = 0x01;
-constexpr quint8 kFlagChangeEvent     = 0x02;
+constexpr quint8 kFlagFullSnapshot = 0x01;
+constexpr quint8 kFlagChangeEvent = 0x02;
 constexpr quint8 kFlagManifestChanged = 0x04;
 
 // 记录公共头 flags（02 §1.11）：bit0 STATUS_IS_CLASS_LEVEL / bit1 TIMESTAMP_VALID /
@@ -34,7 +32,7 @@ constexpr quint8 kFlagManifestChanged = 0x04;
 // ‼️ `VALUE_INVALID` 是 **bit2（0x04）**，不是 bit0：bit0 是「该记录没有实例级健康源、
 //    status 沿用类别状态」。两者取反的后果是「数值不可用」提示正好打在了相反的那批记录上
 //    （2026-12-01 审查发现，原实现按 0x01 读）。
-constexpr quint8 kRecFlagValueInvalid   = 0x04;
+constexpr quint8 kRecFlagValueInvalid = 0x04;
 constexpr quint8 kRecFlagTimestampValid = 0x02;
 
 // 关键类：状态变化后立即查询（03 §6.2）
@@ -47,28 +45,33 @@ quint16 leU16(const uint8_t* p)
 
 quint32 leU32(const uint8_t* p)
 {
-    return static_cast<quint32>(p[0]) | (static_cast<quint32>(p[1]) << 8) |
-           (static_cast<quint32>(p[2]) << 16) | (static_cast<quint32>(p[3]) << 24);
+    return static_cast<quint32>(p[0]) | (static_cast<quint32>(p[1]) << 8) | (static_cast<quint32>(p[2]) << 16) |
+           (static_cast<quint32>(p[3]) << 24);
 }
 
 QString resultText(int result)
 {
     switch (result) {
-    case 1: return QStringLiteral("未知设备类别");
-    case 2: return QStringLiteral("实例越界");
-    case 3: return QStringLiteral("设备清单未配置");
-    case 4: return QStringLiteral("飞控组包失败");
-    case 5: return QStringLiteral("当前固件不支持");
-    case 6: return QStringLiteral("缺少 query_id");
-    default: return QStringLiteral("未知错误 %1").arg(result);
+        case 1:
+            return QStringLiteral("未知设备类别");
+        case 2:
+            return QStringLiteral("实例越界");
+        case 3:
+            return QStringLiteral("设备清单未配置");
+        case 4:
+            return QStringLiteral("飞控组包失败");
+        case 5:
+            return QStringLiteral("当前固件不支持");
+        case 6:
+            return QStringLiteral("缺少 query_id");
+        default:
+            return QStringLiteral("未知错误 %1").arg(result);
     }
 }
 
-} // namespace
+}  // namespace
 
-DeviceStatusManager::DeviceStatusManager(Vehicle* vehicle, QObject* parent)
-    : QObject(parent)
-    , _vehicle(vehicle)
+DeviceStatusManager::DeviceStatusManager(Vehicle* vehicle, QObject* parent) : QObject(parent), _vehicle(vehicle)
 {
     // 静态目录：名称/分组/H-C 类别/位序/实例上限的唯一来源（01 §5.4）。
     // 由 dc 工具生成后拷入本仓库；改名或调整类别只改这一份 JSON，QML 不写裸文案。
@@ -83,12 +86,12 @@ DeviceStatusManager::DeviceStatusManager(Vehicle* vehicle, QObject* parent)
         for (const QJsonValue& value : devices) {
             const QJsonObject obj = value.toObject();
             CatalogEntry entry;
-            entry.code         = obj.value(QStringLiteral("code")).toString().toInt();
-            entry.key          = obj.value(QStringLiteral("key")).toString();
-            entry.name         = obj.value(QStringLiteral("name_zh")).toString();
-            entry.group        = obj.value(QStringLiteral("group")).toString();
-            entry.category     = obj.value(QStringLiteral("category")).toString();
-            entry.bit          = obj.value(QStringLiteral("bit")).toInt(-1);
+            entry.code = obj.value(QStringLiteral("code")).toString().toInt();
+            entry.key = obj.value(QStringLiteral("key")).toString();
+            entry.name = obj.value(QStringLiteral("name_zh")).toString();
+            entry.group = obj.value(QStringLiteral("group")).toString();
+            entry.category = obj.value(QStringLiteral("category")).toString();
+            entry.bit = obj.value(QStringLiteral("bit")).toInt(-1);
             entry.maxInstances = obj.value(QStringLiteral("max_instances")).toInt(1);
             if ((entry.code > 0) && (entry.bit >= 0)) {
                 _catalog.append(entry);
@@ -97,8 +100,7 @@ DeviceStatusManager::DeviceStatusManager(Vehicle* vehicle, QObject* parent)
         std::sort(_catalog.begin(), _catalog.end(),
                   [](const CatalogEntry& a, const CatalogEntry& b) { return a.bit < b.bit; });
         if (_catalog.size() != 29) {
-            qCWarning(DeviceStatusManagerLog) << "device_catalog.json has" << _catalog.size()
-                                              << "entries, expected 29";
+            qCWarning(DeviceStatusManagerLog) << "device_catalog.json has" << _catalog.size() << "entries, expected 29";
         }
     }
 
@@ -125,13 +127,13 @@ bool DeviceStatusManager::parseSummary(const uint8_t* payload, int payloadLen, S
         return false;
     }
     if (payload[0] != 0) {
-        return false; // CLASS_SNAPSHOT（type=1）属 v1.1，v1 不解码（03 §3.1）
+        return false;  // CLASS_SNAPSHOT（type=1）属 v1.1，v1 不解码（03 §3.1）
     }
-    out->devStatus       = QByteArray(reinterpret_cast<const char*>(payload + 1), 11);
+    out->devStatus = QByteArray(reinterpret_cast<const char*>(payload + 1), 11);
     out->manifestVersion = leU32(payload + 12);
-    out->timestampMs     = leU32(payload + 16);
-    out->seq             = leU16(payload + 20);
-    out->flags           = payload[22];
+    out->timestampMs = leU32(payload + 16);
+    out->seq = leU16(payload + 20);
+    out->flags = payload[22];
     return true;
 }
 
@@ -140,17 +142,17 @@ bool DeviceStatusManager::parseResponseHeader(const uint8_t* payload, int payloa
     if ((payload == nullptr) || (out == nullptr) || (payloadLen < kRespHeaderLen)) {
         return false;
     }
-    out->count           = payload[0];
-    out->deviceCode      = payload[1];
-    out->result          = payload[2];
-    out->classStatus     = payload[3];
+    out->count = payload[0];
+    out->deviceCode = payload[1];
+    out->result = payload[2];
+    out->classStatus = payload[3];
     out->recordFormatVer = payload[4];
-    out->recordSize      = payload[5];
-    out->timestampMs     = leU32(payload + 6);
-    out->queryId         = leU16(payload + 10);
-    out->pageIndex       = payload[12];
-    out->pageCount       = payload[13];
-    out->pageRecords     = payload[14];
+    out->recordSize = payload[5];
+    out->timestampMs = leU32(payload + 6);
+    out->queryId = leU16(payload + 10);
+    out->pageIndex = payload[12];
+    out->pageCount = payload[13];
+    out->pageRecords = payload[14];
     return true;
 }
 
@@ -161,9 +163,9 @@ DeviceStatusManager::Record DeviceStatusManager::parseRecordCommon(const uint8_t
         return r;
     }
     r.instance = record[0];
-    r.status   = static_cast<quint8>(normalizeStatus(record[1]));
-    r.flags    = record[2];
-    r.tsMs     = leU32(record + 3);
+    r.status = static_cast<quint8>(normalizeStatus(record[1]));
+    r.flags = record[2];
+    r.tsMs = leU32(record + 3);
     return r;
 }
 
@@ -171,14 +173,18 @@ bool DeviceStatusManager::classLayout(int code, int* recordSize, int* formatVer)
 {
     // 02 §2 的静态目录（与 data_writer/device_status.go 同源；改协议须两边同步）。
     // A 型 11 B / B 型 7 B 只影响类别字段偏移；公共头前 7 字节同构。
-    struct Layout { int code; int size; int ver; };
+    struct Layout
+    {
+        int code;
+        int size;
+        int ver;
+    };
+
     static constexpr Layout kLayouts[] = {
-        {1, 35, 1},   {2, 35, 1},   {3, 31, 1},   {4, 23, 1},   {5, 85, 1},
-        {6, 39, 1},   {7, 61, 1},   {8, 24, 2},   {9, 11, 1},   {10, 35, 1},
-        {11, 21, 1},  {12, 45, 1},  {13, 99, 1},  {14, 11, 1},  {100, 30, 2},
-        {101, 51, 1}, {102, 11, 1}, {103, 60, 1}, {104, 21, 1}, {105, 10, 1},
-        {106, 31, 1}, {107, 55, 1}, {108, 16, 1}, {109, 29, 1}, {110, 35, 1},
-        {111, 19, 1}, {200, 10, 1}, {201, 17, 1}, {202, 10, 1},
+        {1, 35, 1},   {2, 35, 1},   {3, 31, 1},   {4, 23, 1},   {5, 85, 1},   {6, 39, 1},   {7, 61, 1},   {8, 24, 2},
+        {9, 11, 1},   {10, 35, 1},  {11, 21, 1},  {12, 45, 1},  {13, 99, 1},  {14, 11, 1},  {100, 30, 2}, {101, 51, 1},
+        {102, 11, 1}, {103, 60, 1}, {104, 21, 1}, {105, 10, 1}, {106, 31, 1}, {107, 55, 1}, {108, 16, 1}, {109, 29, 1},
+        {110, 35, 1}, {111, 19, 1}, {200, 10, 1}, {201, 17, 1}, {202, 10, 1},
     };
     for (const Layout& layout : kLayouts) {
         if (layout.code == code) {
@@ -198,14 +204,14 @@ int DeviceStatusManager::normalizeStatus(int status)
 {
     // 合法码只有 0/1/3/5/7；保留码 001/010/011（数值 2/4/6）按 100(1) 处理（01 §2.5）。
     switch (status) {
-    case 0:
-    case 1:
-    case 3:
-    case 5:
-    case 7:
-        return status;
-    default:
-        return 1;
+        case 0:
+        case 1:
+        case 3:
+        case 5:
+        case 7:
+            return status;
+        default:
+            return 1;
     }
 }
 
@@ -216,7 +222,7 @@ int DeviceStatusManager::classStatusFromBitmap(const QByteArray& devStatus, int 
     }
     const int bitOffset = 3 * bit;
     const int byteIndex = bitOffset / 8;
-    const int shift     = bitOffset % 8;
+    const int shift = bitOffset % 8;
     if (byteIndex >= devStatus.size()) {
         return 0;
     }
@@ -238,19 +244,29 @@ QString DeviceStatusManager::statusText(int code, int status) const
     const bool capacityClass = entry && (entry->category == QLatin1String("C"));
     if (capacityClass) {
         switch (status) {
-        case 1: return QStringLiteral("空/不可用");
-        case 5: return QStringLiteral("较低");
-        case 3: return QStringLiteral("较高");
-        case 7: return QStringLiteral("满");
-        default: break;
+            case 1:
+                return QStringLiteral("空/不可用");
+            case 5:
+                return QStringLiteral("较低");
+            case 3:
+                return QStringLiteral("较高");
+            case 7:
+                return QStringLiteral("满");
+            default:
+                break;
         }
     } else {
         switch (status) {
-        case 1: return QStringLiteral("故障/不可用");
-        case 5: return QStringLiteral("严重降级");
-        case 3: return QStringLiteral("预警");
-        case 7: return QStringLiteral("正常");
-        default: break;
+            case 1:
+                return QStringLiteral("故障/不可用");
+            case 5:
+                return QStringLiteral("严重降级");
+            case 3:
+                return QStringLiteral("预警");
+            case 7:
+                return QStringLiteral("正常");
+            default:
+                break;
         }
     }
     return QStringLiteral("未知");
@@ -260,11 +276,15 @@ QString DeviceStatusManager::statusLevel(int code, int status)
 {
     Q_UNUSED(code)
     switch (normalizeStatus(status)) {
-    case 7: return QStringLiteral("ok");
-    case 3:
-    case 5: return QStringLiteral("warn");
-    case 1: return QStringLiteral("bad");
-    default: return QStringLiteral("off");
+        case 7:
+            return QStringLiteral("ok");
+        case 3:
+        case 5:
+            return QStringLiteral("warn");
+        case 1:
+            return QStringLiteral("bad");
+        default:
+            return QStringLiteral("off");
     }
 }
 
@@ -286,13 +306,13 @@ QVariantList DeviceStatusManager::devices() const
 {
     QVariantList rows;
     if (!_haveSummary) {
-        return rows; // 还没收到 SUMMARY：页面显示「等待设备概要」，不画假行
+        return rows;  // 还没收到 SUMMARY：页面显示「等待设备概要」，不画假行
     }
 
     for (const CatalogEntry& entry : _catalog) {
         const int status = classStatusFromBitmap(_devStatus, entry.bit);
         if (status == 0) {
-            continue; // 未安装隐藏（01 §6.5）
+            continue;  // 未安装隐藏（01 §6.5）
         }
 
         QVariantMap row;
@@ -330,10 +350,8 @@ QVariantList DeviceStatusManager::devices() const
             recordRow.insert(QStringLiteral("statusCode"), record.status);
             recordRow.insert(QStringLiteral("statusText"), statusText(entry.code, record.status));
             recordRow.insert(QStringLiteral("statusLevel"), statusLevel(entry.code, record.status));
-            recordRow.insert(QStringLiteral("valueInvalid"),
-                             (record.flags & kRecFlagValueInvalid) != 0);
-            recordRow.insert(QStringLiteral("timestampValid"),
-                             (record.flags & kRecFlagTimestampValid) != 0);
+            recordRow.insert(QStringLiteral("valueInvalid"), (record.flags & kRecFlagValueInvalid) != 0);
+            recordRow.insert(QStringLiteral("timestampValid"), (record.flags & kRecFlagTimestampValid) != 0);
             recordRow.insert(QStringLiteral("timestampMs"), record.tsMs);
             recordRows.append(recordRow);
         }
@@ -362,15 +380,12 @@ void DeviceStatusManager::handleNotify(const mavlink_message_t& message)
 
     Summary summary;
     if (!parseSummary(notify.payload, kPayloadLen, &summary)) {
-        return; // 非 SUMMARY / 过短：v1 不处理
+        return;  // 非 SUMMARY / 过短：v1 不处理
     }
 
     // 核对日志：--logging Vehicle.DeviceStatus 时与 PX4 侧 SUMMARY 行逐字段比对。
-    qCDebug(DeviceStatusManagerLog) << "80010 rx len" << message.len
-                                    << "manifest" << summary.manifestVersion
-                                    << "seq" << summary.seq
-                                    << "flags" << summary.flags
-                                    << "ts_ms" << summary.timestampMs
+    qCDebug(DeviceStatusManagerLog) << "80010 rx len" << message.len << "manifest" << summary.manifestVersion << "seq"
+                                    << summary.seq << "flags" << summary.flags << "ts_ms" << summary.timestampMs
                                     << "bitmap" << summary.devStatus.toHex();
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -395,12 +410,12 @@ void DeviceStatusManager::handleNotify(const mavlink_message_t& message)
         _clearRecords();
     }
 
-    _haveSummary     = true;
-    _devStatus       = summary.devStatus;
+    _haveSummary = true;
+    _devStatus = summary.devStatus;
     _manifestVersion = summary.manifestVersion;
-    _lastSeq         = summary.seq;
-    _lastSummaryMs   = nowMs;
-    _summaryAgeSec   = 0;
+    _lastSeq = summary.seq;
+    _lastSummaryMs = nowMs;
+    _summaryAgeSec = 0;
 
     emit summaryChanged();
 
@@ -437,13 +452,9 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
     }
 
     // 核对日志：与 PX4 侧 RESP 行逐字段比对。
-    qCDebug(DeviceStatusManagerLog) << "80012 rx len" << message.len
-                                    << "code" << header.deviceCode
-                                    << "result" << header.result
-                                    << "qid" << header.queryId
-                                    << "page" << header.pageIndex << "/" << header.pageCount
-                                    << "count" << header.count
-                                    << "records" << header.pageRecords
+    qCDebug(DeviceStatusManagerLog) << "80012 rx len" << message.len << "code" << header.deviceCode << "result"
+                                    << header.result << "qid" << header.queryId << "page" << header.pageIndex << "/"
+                                    << header.pageCount << "count" << header.count << "records" << header.pageRecords
                                     << "class_status" << header.classStatus;
 
     const int code = header.deviceCode;
@@ -454,9 +465,8 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
     // 查询刚取到的记录，并提前发出 `classQueryFinished`，让界面把旧结果当成这次点击的结果。
     for (auto it = _activeQueries.cbegin(); it != _activeQueries.cend(); ++it) {
         if ((it->code == code) && (it.key() != header.queryId)) {
-            qCWarning(DeviceStatusManagerLog) << "ignore stale 80012 code" << code
-                                              << "qid" << header.queryId
-                                              << "newer qid" << it.key();
+            qCWarning(DeviceStatusManagerLog)
+                << "ignore stale 80012 code" << code << "qid" << header.queryId << "newer qid" << it.key();
             return;
         }
     }
@@ -485,7 +495,7 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
         _records.remove(code);
         _queryError.remove(code);
         emit devicesChanged();
-        emit classQueryFinished(code, true); // 零记录也是「查询完成」，界面显示 0 条
+        emit classQueryFinished(code, true);  // 零记录也是「查询完成」，界面显示 0 条
         return;
     }
 
@@ -499,8 +509,8 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
     if ((header.recordSize != expectedSize) || (header.recordFormatVer != expectedVer)) {
         // 未知布局：不得猜测解析（03 §2.4）。清缓存等的处置留给 manifest 变化。
         _activeQueries.remove(header.queryId);
-        qCWarning(DeviceStatusManagerLog) << "unknown record layout for code" << code
-                                          << "size" << header.recordSize << "fmt" << header.recordFormatVer;
+        qCWarning(DeviceStatusManagerLog) << "unknown record layout for code" << code << "size" << header.recordSize
+                                          << "fmt" << header.recordFormatVer;
         _queryError.insert(code, QStringLiteral("记录格式不认识（格式版本 %1）").arg(header.recordFormatVer));
         emit devicesChanged();
         emit classQueryFinished(code, false);
@@ -514,20 +524,20 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
 
     const quint32 key = burstKey(header.queryId, static_cast<quint8>(code));
     if (header.pageIndex == 0) {
-        _bursts.remove(key); // page 0 开始新一轮 burst（03 §5.4）
+        _bursts.remove(key);  // page 0 开始新一轮 burst（03 §5.4）
     }
 
     if (!_bursts.contains(key)) {
         if (header.pageIndex != 0) {
-            return; // 首屏丢失，无法拼齐
+            return;  // 首屏丢失，无法拼齐
         }
         Burst burst;
-        burst.createdMs   = QDateTime::currentMSecsSinceEpoch();
-        burst.count       = header.count;
-        burst.recordSize  = header.recordSize;
-        burst.formatVer   = header.recordFormatVer;
+        burst.createdMs = QDateTime::currentMSecsSinceEpoch();
+        burst.count = header.count;
+        burst.recordSize = header.recordSize;
+        burst.formatVer = header.recordFormatVer;
         burst.classStatus = header.classStatus;
-        burst.pageCount   = header.pageCount;
+        burst.pageCount = header.pageCount;
         _bursts.insert(key, burst);
     }
 
@@ -542,7 +552,7 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
         return;
     }
     if (burst.pages.contains(header.pageIndex)) {
-        return; // 重复页只保留第一份
+        return;  // 重复页只保留第一份
     }
 
     const int recordBytes = static_cast<int>(header.pageRecords) * header.recordSize;
@@ -574,14 +584,13 @@ void DeviceStatusManager::_finishBurst(quint16 queryId, quint8 code)
         }
         const QByteArray& block = burst.pages.value(page);
         for (int offset = 0; (offset + burst.recordSize) <= block.size(); offset += burst.recordSize) {
-            records.append(parseRecordCommon(
-                reinterpret_cast<const uint8_t*>(block.constData()) + offset));
+            records.append(parseRecordCommon(reinterpret_cast<const uint8_t*>(block.constData()) + offset));
         }
     }
 
     if (records.size() != burst.count) {
-        qCWarning(DeviceStatusManagerLog) << "record count mismatch for code" << code << "got"
-                                          << records.size() << "want" << burst.count;
+        qCWarning(DeviceStatusManagerLog)
+            << "record count mismatch for code" << code << "got" << records.size() << "want" << burst.count;
         _queryError.insert(code, QStringLiteral("记录数与响应头不符"));
         emit devicesChanged();
         emit classQueryFinished(code, false);
@@ -599,8 +608,8 @@ void DeviceStatusManager::_dropBurst(quint32 key, const QString& reason, bool re
     const quint16 queryId = static_cast<quint16>(key >> 8);
     const int code = static_cast<int>(key & 0xFFu);
 
-    qCWarning(DeviceStatusManagerLog) << "device query dropped code" << code << "queryId" << queryId
-                                      << "reason" << reason;
+    qCWarning(DeviceStatusManagerLog) << "device query dropped code" << code << "queryId" << queryId << "reason"
+                                      << reason;
     _bursts.remove(key);
 
     const bool hadActive = _activeQueries.contains(queryId);
@@ -629,7 +638,7 @@ void DeviceStatusManager::_sweepBursts()
     for (auto it = _bursts.begin(); it != _bursts.end(); ++it) {
         if ((nowMs - it->createdMs) > _pageTimeoutMs) {
             _dropBurst(it.key(), QStringLiteral("分页超时"), true);
-            return; // 一次只处理一个，避免迭代器失效
+            return;  // 一次只处理一个，避免迭代器失效
         }
     }
 
@@ -701,7 +710,7 @@ int DeviceStatusManager::retryBackoffMs(int failedAttempts)
 void DeviceStatusManager::trackActiveQueryForTest(int code, quint16 queryId, int attempts)
 {
     ActiveQuery active;
-    active.code     = code;
+    active.code = code;
     active.attempts = attempts;
     active.sentAtMs = QDateTime::currentMSecsSinceEpoch();
     _activeQueries.insert(queryId, active);
@@ -710,14 +719,14 @@ void DeviceStatusManager::trackActiveQueryForTest(int code, quint16 queryId, int
 void DeviceStatusManager::_enqueueQuery(int code, int delayMs)
 {
     if (!classLayout(code, nullptr, nullptr)) {
-        return; // 29 类之外不查（PX4 会回 result=1）
+        return;  // 29 类之外不查（PX4 会回 result=1）
     }
     if (_queryQueue.contains(code)) {
         return;
     }
     for (auto it = _activeQueries.cbegin(); it != _activeQueries.cend(); ++it) {
         if (it->code == code) {
-            return; // 已有在途查询
+            return;  // 已有在途查询
         }
     }
     if (delayMs > 0) {
@@ -741,7 +750,7 @@ void DeviceStatusManager::_queryTick()
     for (int i = 0; i < _queryQueue.size(); ++i) {
         const int code = _queryQueue.at(i);
         if (_retryNotBefore.value(code, 0) > nowMs) {
-            continue; // 退避未到期，留队（03 §6.2）
+            continue;  // 退避未到期，留队（03 §6.2）
         }
         _queryQueue.removeAt(i);
         _retryNotBefore.remove(code);
@@ -754,7 +763,7 @@ void DeviceStatusManager::_queryTick()
 void DeviceStatusManager::_sendQuery(int code, int attempts)
 {
     if (!_vehicle) {
-        return; // 单测/未连链路
+        return;  // 单测/未连链路
     }
     const SharedLinkInterfacePtr link = _vehicle->vehicleLinkManager()->primaryLink().lock();
     if (!link) {
@@ -772,33 +781,30 @@ void DeviceStatusManager::_sendQuery(int code, int attempts)
     }
 
     uint8_t payload[8] = {};
-    payload[0] = 0;                                   // target_system：0=不限（加密链路按 deviceID 定向）
-    payload[1] = 0;                                   // target_component
+    payload[0] = 0;             // target_system：0=不限（加密链路按 deviceID 定向）
+    payload[1] = 0;             // target_component
     payload[2] = static_cast<uint8_t>(code);
-    payload[3] = kInstanceAll;                        // 全部实例
+    payload[3] = kInstanceAll;  // 全部实例
     payload[4] = static_cast<uint8_t>(queryId & 0xFFu);
     payload[5] = static_cast<uint8_t>(queryId >> 8);
-    payload[6] = 0;                                   // req_flags（v1 全 0）
-    payload[7] = 0;                                   // reserved
+    payload[6] = 0;  // req_flags（v1 全 0）
+    payload[7] = 0;  // reserved
 
     mavlink_message_t message{};
     // seq 必须取自这条链路自己的计数器：与 Vehicle 的其他上行（心跳、COMMAND_LONG…）
     // 共用同一信道，接收端才不会把两条交错计数流当成回退缺口
     // （PX4 解密后所有上行帧同属一个 sysid/compid；见 PX4 device_status §2.14）。
-    mavlink_msg_device_query_req_pack_chan(link->mavlinkChannel(),
-                                           static_cast<uint8_t>(_vehicle->id()),
-                                           static_cast<uint8_t>(_vehicle->defaultComponentId()),
-                                           &message, payload);
+    mavlink_msg_device_query_req_pack_chan(link->mavlinkChannel(), static_cast<uint8_t>(_vehicle->id()),
+                                           static_cast<uint8_t>(_vehicle->defaultComponentId()), &message, payload);
     // 上行咽喉：LinkInterface 负责加密、上行许可（角色/分档）与丢弃留痕。
     _vehicle->sendMessageOnLinkThreadSafe(link.get(), message);
 
-    qCDebug(DeviceStatusManagerLog) << "80011 tx code" << code << "qid" << queryId
-                                    << "attempt" << attempts;
+    qCDebug(DeviceStatusManagerLog) << "80011 tx code" << code << "qid" << queryId << "attempt" << attempts;
 
     ActiveQuery active;
-    active.code      = code;
-    active.attempts  = attempts;
-    active.sentAtMs  = QDateTime::currentMSecsSinceEpoch();
+    active.code = code;
+    active.attempts = attempts;
+    active.sentAtMs = QDateTime::currentMSecsSinceEpoch();
     _activeQueries.insert(queryId, active);
 }
 

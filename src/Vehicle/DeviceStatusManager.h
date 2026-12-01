@@ -38,52 +38,59 @@ class DeviceStatusManager : public QObject
 
 public:
     /// 一条 SUMMARY（80010 type=0）解析结果。
-    struct Summary {
-        QByteArray devStatus;       ///< 11 B 位图（29 类 × 3 bit，bit 3k 起）
+    struct Summary
+    {
+        QByteArray devStatus;     ///< 11 B 位图（29 类 × 3 bit，bit 3k 起）
         quint32 manifestVersion = 0;
-        quint32 timestampMs    = 0; ///< PX4 启动后毫秒
-        quint16 seq            = 0;
-        quint8  flags          = 0;
+        quint32 timestampMs = 0;  ///< PX4 启动后毫秒
+        quint16 seq = 0;
+        quint8 flags = 0;
     };
 
     /// 一页 80012 的响应头（15 B）。
-    struct ResponseHeader {
-        quint8  count           = 0;
-        quint8  deviceCode      = 0;
-        quint8  result          = 0;
-        quint8  classStatus     = 0;
-        quint8  recordFormatVer = 0;
-        quint8  recordSize      = 0;
-        quint32 timestampMs     = 0;
-        quint16 queryId         = 0;
-        quint8  pageIndex       = 0;
-        quint8  pageCount       = 0;
-        quint8  pageRecords     = 0;
+    struct ResponseHeader
+    {
+        quint8 count = 0;
+        quint8 deviceCode = 0;
+        quint8 result = 0;
+        quint8 classStatus = 0;
+        quint8 recordFormatVer = 0;
+        quint8 recordSize = 0;
+        quint32 timestampMs = 0;
+        quint16 queryId = 0;
+        quint8 pageIndex = 0;
+        quint8 pageCount = 0;
+        quint8 pageRecords = 0;
     };
 
     /// 一条实例记录（只取公共头；类别专属字段 v1 不解码，界面看状态与时间）。
-    struct Record {
-        quint8  instance = 0;
-        quint8  status   = 0;
-        quint8  flags    = 0;
-        quint32 tsMs     = 0;
+    struct Record
+    {
+        quint8 instance = 0;
+        quint8 status = 0;
+        quint8 flags = 0;
+        quint32 tsMs = 0;
     };
 
     explicit DeviceStatusManager(Vehicle* vehicle, QObject* parent = nullptr);
     ~DeviceStatusManager() override;
 
-    Q_PROPERTY(bool summaryReceived   READ summaryReceived   NOTIFY summaryChanged)
+    Q_PROPERTY(bool summaryReceived READ summaryReceived NOTIFY summaryChanged)
     Q_PROPERTY(bool manifestConfigured READ manifestConfigured NOTIFY summaryChanged)
-    Q_PROPERTY(uint manifestVersion   READ manifestVersion   NOTIFY summaryChanged)
-    Q_PROPERTY(int  summaryAgeSec     READ summaryAgeSec     NOTIFY summaryChanged)
-    Q_PROPERTY(bool summaryStale      READ summaryStale      NOTIFY summaryChanged)
-    Q_PROPERTY(QVariantList devices   READ devices           NOTIFY devicesChanged)
+    Q_PROPERTY(uint manifestVersion READ manifestVersion NOTIFY summaryChanged)
+    Q_PROPERTY(int summaryAgeSec READ summaryAgeSec NOTIFY summaryChanged)
+    Q_PROPERTY(bool summaryStale READ summaryStale NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
 
-    bool summaryReceived()    const { return _haveSummary; }
+    bool summaryReceived() const { return _haveSummary; }
+
     bool manifestConfigured() const { return _haveSummary && (_manifestVersion != 0); }
-    uint manifestVersion()    const { return _manifestVersion; }
-    int  summaryAgeSec()      const { return _summaryAgeSec; }
-    bool summaryStale()       const { return _haveSummary && (_summaryAgeSec > kSummaryStaleSec); }
+
+    uint manifestVersion() const { return _manifestVersion; }
+
+    int summaryAgeSec() const { return _summaryAgeSec; }
+
+    bool summaryStale() const { return _haveSummary && (_summaryAgeSec > kSummaryStaleSec); }
 
     /// 界面行：只含已安装类别（`000` 隐藏，01 §6.5），按 catalog 的 bit 升序。
     /// 每行 map：code/key/name/group/category/statusCode/statusText/statusLevel/
@@ -145,30 +152,33 @@ private slots:
     void _queryTick();
 
 private:
-    struct CatalogEntry {
-        int     code         = 0;
-        QString key;         ///< catalog 英文键，图标文件名用它（`001-gyro.svg`）
+    struct CatalogEntry
+    {
+        int code = 0;
+        QString key;  ///< catalog 英文键，图标文件名用它（`001-gyro.svg`）
         QString name;
         QString group;
-        QString category;    ///< H / C
-        int     bit          = -1;
-        int     maxInstances = 1;
+        QString category;  ///< H / C
+        int bit = -1;
+        int maxInstances = 1;
     };
 
-    struct Burst {
-        qint64 createdMs   = 0;
-        quint8 count       = 0;
-        quint8 recordSize  = 0;
-        quint8 formatVer   = 0;
+    struct Burst
+    {
+        qint64 createdMs = 0;
+        quint8 count = 0;
+        quint8 recordSize = 0;
+        quint8 formatVer = 0;
         quint8 classStatus = 0;
-        quint8 pageCount   = 0;
+        quint8 pageCount = 0;
         QHash<quint8, QByteArray> pages;
     };
 
-    struct ActiveQuery {
-        int    code       = 0;
-        int    attempts   = 0;
-        qint64 sentAtMs   = 0;
+    struct ActiveQuery
+    {
+        int code = 0;
+        int attempts = 0;
+        qint64 sentAtMs = 0;
     };
 
     void _handleSummary(const QByteArray& payload);
@@ -186,35 +196,35 @@ private:
 
     static quint32 burstKey(quint16 queryId, quint8 code) { return (static_cast<quint32>(queryId) << 8) | code; }
 
-    static constexpr int kSummaryStaleSec = 5;   ///< SUMMARY 1 Hz；>5 s 视为过期
-    static constexpr int kQueryIntervalMs = 100; ///< PX4 查询限速 ≤10 次/s
-    static constexpr int kMaxRetries      = 2;   ///< 丢页/内部错误后的重试次数（新 query_id）
+    static constexpr int kSummaryStaleSec = 5;    ///< SUMMARY 1 Hz；>5 s 视为过期
+    static constexpr int kQueryIntervalMs = 100;  ///< PX4 查询限速 ≤10 次/s
+    static constexpr int kMaxRetries = 2;         ///< 丢页/内部错误后的重试次数（新 query_id）
 
     Vehicle* _vehicle = nullptr;
 
-    QList<CatalogEntry> _catalog;            ///< 按 bit 升序
+    QList<CatalogEntry> _catalog;  ///< 按 bit 升序
 
     // SUMMARY
-    bool        _haveSummary       = false;
-    QByteArray  _devStatus;                  ///< 11 B 位图
-    quint32     _manifestVersion   = 0;
-    quint16     _lastSeq           = 0;
-    qint64      _lastSummaryMs     = 0;
-    int         _summaryAgeSec     = 0;
+    bool _haveSummary = false;
+    QByteArray _devStatus;  ///< 11 B 位图
+    quint32 _manifestVersion = 0;
+    quint16 _lastSeq = 0;
+    qint64 _lastSummaryMs = 0;
+    int _summaryAgeSec = 0;
 
     // 记录缓存（按类别）
     QHash<int, QList<Record>> _records;
-    QHash<int, QString>       _queryError;   ///< 最近一次查询失败原因（界面提示）
+    QHash<int, QString> _queryError;  ///< 最近一次查询失败原因（界面提示）
 
     // 查询调度
-    QList<int>            _queryQueue;       ///< 待发类别
-    QHash<int, qint64>    _retryNotBefore;  ///< 类别 → 可再次下发的最早时刻（失败退避）
-    QHash<int, int>       _retryAttempts;   ///< 重试计数（按类别；入队时带出）
+    QList<int> _queryQueue;              ///< 待发类别
+    QHash<int, qint64> _retryNotBefore;  ///< 类别 → 可再次下发的最早时刻（失败退避）
+    QHash<int, int> _retryAttempts;      ///< 重试计数（按类别；入队时带出）
     QHash<quint16, ActiveQuery> _activeQueries;
     QHash<quint32, Burst> _bursts;
-    quint16               _nextQueryId = 1;
-    int                   _pageTimeoutMs = 3000;
+    quint16 _nextQueryId = 1;
+    int _pageTimeoutMs = 3000;
 
-    QTimer _uiTimer;       ///< 1 s：SUMMARY 年龄 + 关键类兜底
-    QTimer _queryTimer;    ///< 100 ms：发查询 + 扫超时
+    QTimer _uiTimer;     ///< 1 s：SUMMARY 年龄 + 关键类兜底
+    QTimer _queryTimer;  ///< 100 ms：发查询 + 扫超时
 };
