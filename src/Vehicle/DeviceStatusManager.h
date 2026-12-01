@@ -24,6 +24,7 @@
 #include <QtCore/QVariantList>
 #include <QtQmlIntegration/QtQmlIntegration>
 
+#include "DeviceRecordDecoder.h"
 #include "MAVLinkLib.h"
 
 class Vehicle;
@@ -63,13 +64,14 @@ public:
         quint8 pageRecords = 0;
     };
 
-    /// 一条实例记录（只取公共头；类别专属字段 v1 不解码，界面看状态与时间）。
+    /// 一条实例记录：公共头 + 类别专属字段（02 §2，见 DeviceRecordDecoder）。
     struct Record
     {
         quint8 instance = 0;
         quint8 status = 0;
         quint8 flags = 0;
         quint32 tsMs = 0;
+        QList<DeviceField> fields;  ///< 每个数据项一行（名称/值/单位/是否可用）
     };
 
     explicit DeviceStatusManager(Vehicle* vehicle, QObject* parent = nullptr);
@@ -94,7 +96,10 @@ public:
 
     /// 界面行：只含已安装类别（`000` 隐藏，01 §6.5），按 catalog 的 bit 升序。
     /// 每行 map：code/key/name/group/category/statusCode/statusText/statusLevel/
-    ///           recordCount/queryState/records(list of map)
+    ///           recordCount/queryState/queryError/records(list of map)
+    /// 每条记录 map：instance/statusCode/statusText/statusLevel/valueInvalid/
+    ///              timestampValid/timestampMs/fields(list of map)
+    /// 每个字段 map：name/value/unit/valid（见 DeviceField）。
     /// `key` 是 catalog 里的英文键（`gyro`/`battery`…）；图标按 `<编号>-<key>.svg`
     /// 拼路径（`/res/device_icons/`），故界面需要它，**不**在 catalog 里另设 icon 字段。
     QVariantList devices() const;

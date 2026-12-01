@@ -178,32 +178,78 @@ Rectangle {
                             Repeater {
                                 model: rowColumn._row.records
 
-                                delegate: RowLayout {
+                                delegate: ColumnLayout {
+                                    id:     recordColumn
                                     Layout.fillWidth: true
-                                    spacing:          root._m
+                                    spacing: root._m * 0.1
+
+                                    /// 本记录；内层字段 Repeater 的 `modelData` 是字段，
+                                    /// 这里先存一份，避免内层遮蔽。
+                                    readonly property var _record: modelData
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing:          root._m
+
+                                        QGCLabel {
+                                            text:  qsTr("实例 #%1").arg(recordColumn._record.instance)
+                                            color: qgcPal.colorGrey
+                                        }
+                                        QGCLabel {
+                                            text:  recordColumn._record.statusText
+                                            color: root._statusColor(recordColumn._record.statusLevel)
+                                        }
+                                        QGCLabel {
+                                            // 与右栏弹框一致：没有时间戳时显示「不可用」，不要整条隐藏。
+                                            text:  recordColumn._record.timestampValid
+                                                   ? qsTr("机载时刻 %1 ms").arg(recordColumn._record.timestampMs)
+                                                   : qsTr("机载时刻不可用")
+                                            color: qgcPal.colorGrey
+                                        }
+                                        QGCLabel {
+                                            text:    qsTr("数值不可用")
+                                            color:   qgcPal.warningText
+                                            visible: recordColumn._record.valueInvalid
+                                        }
+                                        QGCLabel {
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    // 每个数据项独立一行（与右栏查询结果弹框一致）。
+                                    Repeater {
+                                        model: recordColumn._record.fields || []
+
+                                        delegate: RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: root._m
+                                            spacing:          root._m
+
+                                            QGCLabel {
+                                                Layout.minimumWidth: root._m * 6
+                                                text:  modelData.name
+                                                color: qgcPal.colorGrey
+                                                elide: Text.ElideRight
+                                            }
+                                            QGCLabel {
+                                                Layout.fillWidth: true
+                                                // 不可用项（NaN/哨兵）用告警色；提示文案本身就是占位符，
+                                                // 不再拼单位（否则出现「— °C」）。
+                                                color:    modelData.valid ? qgcPal.text : qgcPal.warningText
+                                                text:     modelData.valid && modelData.unit.length > 0
+                                                          ? modelData.value + " " + modelData.unit
+                                                          : modelData.value
+                                                wrapMode: Text.Wrap
+                                            }
+                                        }
+                                    }
 
                                     QGCLabel {
-                                        text:  qsTr("实例 #%1").arg(modelData.instance)
-                                        color: qgcPal.colorGrey
-                                    }
-                                    QGCLabel {
-                                        text:  modelData.statusText
-                                        color: root._statusColor(modelData.statusLevel)
-                                    }
-                                    QGCLabel {
-                                        text:    modelData.timestampValid
-                                                 ? qsTr("机载时刻 %1 ms").arg(modelData.timestampMs)
-                                                 : qsTr("机载时刻不可用")
-                                        color:   qgcPal.colorGrey
-                                        visible: modelData.timestampValid
-                                    }
-                                    QGCLabel {
-                                        text:    qsTr("数值不可用")
-                                        color:   qgcPal.warningText
-                                        visible: modelData.valueInvalid
-                                    }
-                                    QGCLabel {
                                         Layout.fillWidth: true
+                                        Layout.leftMargin: root._m
+                                        color:    qgcPal.warningText
+                                        visible:  (recordColumn._record.fields || []).length === 0
+                                        text:     qsTr("字段解码失败")
                                     }
                                 }
                             }

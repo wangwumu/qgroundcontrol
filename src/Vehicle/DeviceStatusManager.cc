@@ -171,33 +171,8 @@ DeviceStatusManager::Record DeviceStatusManager::parseRecordCommon(const uint8_t
 
 bool DeviceStatusManager::classLayout(int code, int* recordSize, int* formatVer)
 {
-    // 02 §2 的静态目录（与 data_writer/device_status.go 同源；改协议须两边同步）。
-    // A 型 11 B / B 型 7 B 只影响类别字段偏移；公共头前 7 字节同构。
-    struct Layout
-    {
-        int code;
-        int size;
-        int ver;
-    };
-
-    static constexpr Layout kLayouts[] = {
-        {1, 35, 1},   {2, 35, 1},   {3, 31, 1},   {4, 23, 1},   {5, 85, 1},   {6, 39, 1},   {7, 61, 1},   {8, 24, 2},
-        {9, 11, 1},   {10, 35, 1},  {11, 21, 1},  {12, 45, 1},  {13, 99, 1},  {14, 11, 1},  {100, 30, 2}, {101, 51, 1},
-        {102, 11, 1}, {103, 60, 1}, {104, 21, 1}, {105, 10, 1}, {106, 31, 1}, {107, 55, 1}, {108, 16, 1}, {109, 29, 1},
-        {110, 35, 1}, {111, 19, 1}, {200, 10, 1}, {201, 17, 1}, {202, 10, 1},
-    };
-    for (const Layout& layout : kLayouts) {
-        if (layout.code == code) {
-            if (recordSize) {
-                *recordSize = layout.size;
-            }
-            if (formatVer) {
-                *formatVer = layout.ver;
-            }
-            return true;
-        }
-    }
-    return false;
+    // 02 §2 的静态目录放在 DeviceRecordDecoder：布局与字段解码必须同源。
+    return DeviceRecordDecoder::layout(code, recordSize, formatVer);
 }
 
 int DeviceStatusManager::normalizeStatus(int status)
@@ -353,6 +328,18 @@ QVariantList DeviceStatusManager::devices() const
             recordRow.insert(QStringLiteral("valueInvalid"), (record.flags & kRecFlagValueInvalid) != 0);
             recordRow.insert(QStringLiteral("timestampValid"), (record.flags & kRecFlagTimestampValid) != 0);
             recordRow.insert(QStringLiteral("timestampMs"), record.tsMs);
+
+            QVariantList fieldRows;
+            fieldRows.reserve(record.fields.size());
+            for (const DeviceField& field : record.fields) {
+                QVariantMap fieldRow;
+                fieldRow.insert(QStringLiteral("name"), field.name);
+                fieldRow.insert(QStringLiteral("value"), field.value);
+                fieldRow.insert(QStringLiteral("unit"), field.unit);
+                fieldRow.insert(QStringLiteral("valid"), field.valid);
+                fieldRows.append(fieldRow);
+            }
+            recordRow.insert(QStringLiteral("fields"), fieldRows);
             recordRows.append(recordRow);
         }
         row.insert(QStringLiteral("records"), recordRows);
@@ -502,8 +489,13 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
     int expectedSize = 0;
     int expectedVer = 0;
     if (!classLayout(code, &expectedSize, &expectedVer)) {
+        // 目录（device_catalog.json）与解码器布局表不同源：界面会列出该类，
+        // 但这里无布局可解。必须给出终结信号，否则界面永远停在「查询中」。
         _activeQueries.remove(header.queryId);
         qCWarning(DeviceStatusManagerLog) << "query response for unknown device code" << code;
+        _queryError.insert(code, QStringLiteral("未知设备类别（%1）").arg(code));
+        emit devicesChanged();
+        emit classQueryFinished(code, false);
         return;
     }
     if ((header.recordSize != expectedSize) || (header.recordFormatVer != expectedVer)) {
@@ -511,7 +503,9 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
         _activeQueries.remove(header.queryId);
         qCWarning(DeviceStatusManagerLog) << "unknown record layout for code" << code << "size" << header.recordSize
                                           << "fmt" << header.recordFormatVer;
-        _queryError.insert(code, QStringLiteral("记录格式不认识（格式版本 %1）").arg(header.recordFormatVer));
+        _queryError.insert(code, QStringLiteral("记录格式不认识（长度 %1 字节，格式版本 %2）")
+                                     .arg(header.recordSize)
+                                     .arg(header.recordFormatVer));
         emit devicesChanged();
         emit classQueryFinished(code, false);
         return;
@@ -542,9 +536,10 @@ void DeviceStatusManager::handleQueryResponse(const mavlink_message_t& message)
     }
 
     Burst& burst = _bursts[key];
-    // 03 §3.3 / §5.4：各页 count / record_size / record_format_ver / class_status 必须一致。
-    // class_status 是类别级状态，若某页换了值，说明混进了另一次查询或 PX4 侧状态在分页期间
-    // 变化，拼出来的记录会带着不一致的类别状态落库，整份丢弃。
+    // 03 §5.4 / 02 §1.8 只要求各页 count / record_size / record_format_ver 一致；
+    // class_status 一致性是 QGC 侧更严的附加校验（借用 §3.3 快照拼装的口径）。
+    // 若某页换了 class_status，说明混进了另一次查询或 PX4 侧状态在分页期间变化，
+    // 拼出来的记录会带着不一致的类别状态展示，整份丢弃。
     if ((burst.count != header.count) || (burst.recordSize != header.recordSize) ||
         (burst.formatVer != header.recordFormatVer) || (burst.classStatus != header.classStatus) ||
         (burst.pageCount != header.pageCount)) {
@@ -584,7 +579,19 @@ void DeviceStatusManager::_finishBurst(quint16 queryId, quint8 code)
         }
         const QByteArray& block = burst.pages.value(page);
         for (int offset = 0; (offset + burst.recordSize) <= block.size(); offset += burst.recordSize) {
-            records.append(parseRecordCommon(reinterpret_cast<const uint8_t*>(block.constData()) + offset));
+            const uint8_t* rec = reinterpret_cast<const uint8_t*>(block.constData()) + offset;
+            Record record = parseRecordCommon(rec);
+            record.fields = DeviceRecordDecoder::decode(code, rec, burst.recordSize);
+            // 02 §1.11 bit2：VALUE_INVALID=1 表示关键字段是 NaN/哨兵/**全零占位**
+            // （未实现的**单实例**类别就发这种占位记录；多实例类回 count=0），
+            // 不能当真实测量。逐项展示时统一按不可用呈现，否则占位记录的 0 会被当成有效值。
+            if ((record.flags & kRecFlagValueInvalid) != 0) {
+                for (DeviceField& field : record.fields) {
+                    field.valid = false;
+                    field.value = QStringLiteral("—");
+                }
+            }
+            records.append(record);
         }
     }
 

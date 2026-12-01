@@ -54,8 +54,9 @@ Rectangle {
     readonly property int  _count:   _rows.length
     readonly property real _blockW:  _count > 0 ? width / _count : 0
 
-    /// 兜底超时：3 s 分页超时 × (1 + 2 次重试) = 9 s，再留余量。
-    readonly property int _pendingTimeoutMs: 12000
+    /// 兜底超时：3 s 分页超时 × 3 次尝试 + 1 s + 2 s 退避 = 12 s（03 §6.2），
+    /// 再加 100 ms 查询排队余量。manager 的失败信号必须早于此值，否则界面先弹框。
+    readonly property int _pendingTimeoutMs: 14000
 
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
@@ -256,23 +257,96 @@ Rectangle {
                 }
             }
 
-            Repeater {
-                model: root._dlgOk && root._dlgRow ? root._dlgRow.records : []
+            // 逐字段成行后记录区可能很高（GPS：2 条 × 20 项）。弹框是 NoAutoClose
+            // 模态框，若内容撑出屏幕，「知道了」会被推出可视区、用户无法关闭 ——
+            // 因此记录区必须限高并滚动。
+            QGCFlickable {
+                id: _recordsFlick
 
-                delegate: Text {
-                    Layout.fillWidth: true
-                    font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
-                    wrapMode: Text.Wrap
-                    color: _resultDialog._levelColor(modelData.statusLevel)
-                    text: {
-                        var s = qsTr("实例 #%1 · %2").arg(modelData.instance).arg(modelData.statusText)
-                        s += modelData.timestampValid
-                             ? qsTr(" · 机载时刻 %1 ms").arg(modelData.timestampMs)
-                             : qsTr(" · 机载时刻不可用")
-                        if (modelData.valueInvalid) {
-                            s += qsTr(" · 数值不可用")
+                Layout.fillWidth: true
+                Layout.maximumHeight: Math.max(Math.round(120 * ScreenTools.uiTextScaleFactor),
+                                               Math.min(Math.round(360 * ScreenTools.uiTextScaleFactor),
+                                                        (root.shell ? root.shell.height : 700) * 0.55))
+                Layout.preferredHeight: Math.min(contentHeight, Layout.maximumHeight)
+                contentHeight: _recordsColumn.height
+                clip: true
+
+                ColumnLayout {
+                    id: _recordsColumn
+                    width: _recordsFlick.width
+                    spacing: Math.round(8 * ScreenTools.uiTextScaleFactor)
+
+                    Repeater {
+                        model: root._dlgOk && root._dlgRow ? root._dlgRow.records : []
+
+                        delegate: ColumnLayout {
+                            id: recordColumn
+
+                            /// 本记录（外层的 Repeater 模型项）。内层字段 Repeater 的 modelData
+                            /// 是字段，所以这里先存一份，避免内层遮蔽。
+                            readonly property var _record: modelData
+
+                            Layout.fillWidth: true
+                            spacing: Math.round(3 * ScreenTools.uiTextScaleFactor)
+
+                            Text {
+                                Layout.fillWidth: true
+                                font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
+                                font.bold: true
+                                wrapMode: Text.Wrap
+                                color: _resultDialog._levelColor(recordColumn._record.statusLevel)
+                                text: {
+                                    var r = recordColumn._record
+                                    var s = qsTr("实例 #%1 · %2").arg(r.instance).arg(r.statusText)
+                                    s += r.timestampValid
+                                         ? qsTr(" · 机载时刻 %1 ms").arg(r.timestampMs)
+                                         : qsTr(" · 机载时刻不可用")
+                                    if (r.valueInvalid) {
+                                        s += qsTr(" · 数值不可用")
+                                    }
+                                    return s
+                                }
+                            }
+
+                            // 每个数据项独立一行：左=协议字段名，右=值 + 单位。
+                            Repeater {
+                                model: recordColumn._record.fields || []
+
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Math.round(8 * ScreenTools.uiTextScaleFactor)
+
+                                    Text {
+                                        Layout.preferredWidth: Math.round(recordColumn.width * 0.42)
+                                        Layout.alignment: Qt.AlignTop
+                                        font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                                        color: "#9fb3d4"
+                                        elide: Text.ElideRight
+                                        text: modelData.name
+                                    }
+                                    Text {
+                                        objectName: "_deviceFieldValue"
+                                        Layout.fillWidth: true
+                                        font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                                        // 不可用项（NaN/哨兵）用告警色；提示文案本身就是占位符，
+                                        // 不再拼单位（否则出现「— °C」）。
+                                        color: modelData.valid ? "#e6edf7" : "#ffc107"
+                                        wrapMode: Text.Wrap
+                                        text: modelData.valid && modelData.unit.length > 0
+                                              ? modelData.value + " " + modelData.unit
+                                              : modelData.value
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                                color: "#ffc107"
+                                visible: (recordColumn._record.fields || []).length === 0
+                                text: qsTr("字段解码失败")
+                            }
                         }
-                        return s
                     }
                 }
             }

@@ -50,6 +50,22 @@ QVariantMap recordRow(int instance, int statusCode, const QString& statusText, c
     r[QStringLiteral("valueInvalid")] = false;
     r[QStringLiteral("timestampValid")] = true;
     r[QStringLiteral("timestampMs")] = tsMs;
+
+    // 每个数据项独立一行（`fields` 由 DeviceRecordDecoder 解出）。
+    // 两条记录的字段值必须不同，否则「内层 Repeater 取错记录」测不出来。
+    QVariantMap validField;
+    validField[QStringLiteral("name")] = instance == 0 ? QStringLiteral("voltage_v") : QStringLiteral("current_a");
+    validField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("12.6") : QStringLiteral("5.5");
+    validField[QStringLiteral("unit")] = instance == 0 ? QStringLiteral("V") : QStringLiteral("A");
+    validField[QStringLiteral("valid")] = true;
+
+    QVariantMap invalidField;
+    invalidField[QStringLiteral("name")] = QStringLiteral("temperature");
+    invalidField[QStringLiteral("value")] = QStringLiteral("—");
+    invalidField[QStringLiteral("unit")] = QStringLiteral("°C");
+    invalidField[QStringLiteral("valid")] = false;
+
+    r[QStringLiteral("fields")] = QVariantList{validField, invalidField};
     return r;
 }
 
@@ -60,6 +76,20 @@ QVariant callQml(QObject* obj, const char* fn, const QVariant& arg = QVariant())
     QVariant ret;
     const bool ok = QMetaObject::invokeMethod(obj, fn, Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, arg));
     return ok ? ret : QVariant();
+}
+
+/// 递归收集所有带 `text` 属性的可视项文本。弹框在窗口 overlay 里，不能从
+/// 被点击的块直接找；遍历 `QQuickItem::childItems()` 比 `findChild` 稳
+/// （本仓实测委托根按 objectName 找不到）。
+void collectTextValues(QQuickItem* item, QStringList* out)
+{
+    for (QQuickItem* child : item->childItems()) {
+        const QVariant text = child->property("text");
+        if (text.isValid()) {
+            out->append(text.toString());
+        }
+        collectTextValues(child, out);
+    }
 }
 
 }  // namespace
@@ -225,6 +255,18 @@ void DeviceStatusBarUITest::_testClickWaitsForClassQueryFinished()
     // 结果框里逐条显示的记录，来自该类别最新的 `records`
     const QVariantMap shown = bar->property("_dlgRow").toMap();
     QCOMPARE(shown.value(QStringLiteral("records")).toList().size(), 2);
+
+    // ---- 每个数据项独立一行，且不可用项不拼单位 ----
+    auto renderedTexts = [this]() {
+        QStringList texts;
+        collectTextValues(_window->contentItem(), &texts);
+        return texts;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(renderedTexts().contains(QStringLiteral("12.6 V")), TestTimeout::shortDuration());
+    QVERIFY(renderedTexts().contains(QStringLiteral("5.5 A")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("—")));
+    // 「— °C」= 不可用值仍拼了单位：必须不出现。
+    QVERIFY(!renderedTexts().contains(QStringLiteral("— °C")));
 
     bar.reset();
 }

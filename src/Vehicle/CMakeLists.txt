@@ -7,6 +7,8 @@ target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         Autotune.cpp
         Autotune.h
+        DeviceRecordDecoder.cc
+        DeviceRecordDecoder.h
         DeviceStatusManager.cc
         DeviceStatusManager.h
         FTPController.cc

@@ -22,6 +22,19 @@ private slots:
     void _testClassQueryFinishedSignal();
     /// 界面行带 `key`（图标文件名 `<编号>-<key>.svg` 由它拼出）。
     void _testRowCarriesCatalogKey();
+    /// 每条记录的 `fields` 是「一个数据项一行」的列表（名称/值/单位/是否可用），
+    /// 由 `DeviceRecordDecoder` 解出，界面直接逐行渲染。
+    void _testRecordFieldsExposed();
+    /// `VALUE_INVALID=1`（02 §1.11）表示字段是 NaN/哨兵/全零占位：逐项展示必须全部
+    /// 按不可用呈现，不能把占位记录的 0 当成有效值。
+    void _testValueInvalidRecordHidesFields();
+    /// 无 `TIMESTAMP_VALID` 的记录：界面显示「机载时刻不可用」（与右栏弹框一致）。
+    void _testTimestampInvalidRecord();
+    /// 响应头 `record_size`/`record_format_ver` 与布局不符 ⇒ 整次查询失败并给出终结信号
+    /// （03 §2.4），不得猜测解析。
+    void _testUnknownRecordLayoutRejected();
+    /// 按 `code` 选对布局：A 型类（温湿度 111，11 B 公共头）也能经 `_finishBurst` 解出 fields。
+    void _testATypeRecordFields();
     /// 记录 `flags` 的位号（02 §1.11）：`VALUE_INVALID` 是 bit2，bit0 是
     /// `STATUS_IS_CLASS_LEVEL`。两者取反会让「数值不可用」提示打在相反的那批记录上。
     void _testRecordFlagBits();

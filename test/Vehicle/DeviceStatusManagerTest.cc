@@ -3,6 +3,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QVariantMap>
+#include <cstring>
 
 #include "DeviceStatusManager.h"
 #include "Extensions/VTOLSafetyMessages.h"
@@ -176,6 +177,125 @@ void DeviceStatusManagerTest::_testSinglePageRecords()
     QCOMPARE(recordRow.value(QStringLiteral("instance")).toInt(), 0);
     QCOMPARE(recordRow.value(QStringLiteral("timestampMs")).toInt(), 5555);
     QVERIFY(recordRow.value(QStringLiteral("timestampValid")).toBool());
+}
+
+void DeviceStatusManagerTest::_testRecordFieldsExposed()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 5 /*battery*/, 7)));
+
+    // 电池是 B 型头（7 B）：battery_id @7、connected @8、voltage_v @9。
+    QByteArray record = makeRecord(39, 0, 7, 1);
+    const float voltage = 12.6f;
+    std::memcpy(record.data() + 9, &voltage, sizeof(voltage));
+    QVERIFY(sendResponse(manager, makeRespPage(1, 6, 39, 1, 0x1234, 0, 1, 1, record)));
+
+    const QVariantList records = rowForCode(manager.devices(), 6).value(QStringLiteral("records")).toList();
+    QCOMPARE(records.size(), 1);
+    const QVariantList fields = records.first().toMap().value(QStringLiteral("fields")).toList();
+    QCOMPARE(fields.size(), 13);
+
+    // 0=battery_id、1=connected、2=voltage_v
+    const QVariantMap voltageRow = fields.at(2).toMap();
+    QCOMPARE(voltageRow.value(QStringLiteral("name")).toString(), QStringLiteral("voltage_v"));
+    QCOMPARE(voltageRow.value(QStringLiteral("value")).toString(), QStringLiteral("12.6"));
+    QCOMPARE(voltageRow.value(QStringLiteral("unit")).toString(), QStringLiteral("V"));
+    QVERIFY(voltageRow.value(QStringLiteral("valid")).toBool());
+
+    // 末尾字段也钉一个，防止中间宽度笔误后字段数仍对、后段整体错位。
+    const QVariantMap capacityRow = fields.at(6).toMap();  // capacity @25（u16）
+    QCOMPARE(capacityRow.value(QStringLiteral("name")).toString(), QStringLiteral("capacity"));
+    QCOMPARE(capacityRow.value(QStringLiteral("unit")).toString(), QStringLiteral("mAh"));
+}
+
+void DeviceStatusManagerTest::_testTimestampInvalidRecord()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 5 /*battery*/, 7)));
+
+    // flags = TIMESTAMP_VALID(0) | VALUE_INVALID(1)：单实例占位记录（02 §1.7）。
+    QByteArray record = makeRecord(39, 0, 1, 0);
+    record[2] = static_cast<char>(0x04);
+    QVERIFY(sendResponse(manager, makeRespPage(1, 6, 39, 1, 0x1234, 0, 1, 1, record)));
+
+    const QVariantMap recordRow =
+        rowForCode(manager.devices(), 6).value(QStringLiteral("records")).toList().first().toMap();
+    QVERIFY(!recordRow.value(QStringLiteral("timestampValid")).toBool());
+    QVERIFY(recordRow.value(QStringLiteral("valueInvalid")).toBool());
+}
+
+void DeviceStatusManagerTest::_testUnknownRecordLayoutRejected()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 5 /*battery*/, 7)));
+
+    QSignalSpy spy(&manager, &DeviceStatusManager::classQueryFinished);
+    // 电池应为 39 B；发 38 B 的响应头 ⇒ 不得猜测解析，整次查询失败。
+    expectLogMessage("Vehicle.DeviceStatus", QtWarningMsg, QRegularExpression(QStringLiteral("unknown record layout")));
+    QVERIFY(sendResponse(manager, makeRespPage(1, 6, 38, 1, 0x1234, 0, 1, 1, QByteArray(38, '\0'))));
+    verifyExpectedLogMessage();
+
+    const QVariantMap row = rowForCode(manager.devices(), 6);
+    QCOMPARE(row.value(QStringLiteral("recordCount")).toInt(), 0);
+    QCOMPARE(row.value(QStringLiteral("queryState")).toString(), QStringLiteral("failed"));
+    QVERIFY(!row.value(QStringLiteral("queryError")).toString().isEmpty());
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().at(0).toInt(), 6);
+    QCOMPARE(spy.first().at(1).toBool(), false);
+}
+
+void DeviceStatusManagerTest::_testATypeRecordFields()
+{
+    DeviceStatusManager manager(nullptr);
+    // 温湿度 111：A 型公共头 11 B，bit 25。
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 25 /*hygrometer*/, 7)));
+
+    QByteArray record = makeRecord(19, 0, 7, 1);
+    const float temperature = 25.5f;
+    const float humidity = 60.0f;
+    std::memcpy(record.data() + 11, &temperature, sizeof(temperature));
+    std::memcpy(record.data() + 15, &humidity, sizeof(humidity));
+    QVERIFY(sendResponse(manager, makeRespPage(1, 111, 19, 1, 0x1234, 0, 1, 1, record)));
+
+    const QVariantList fields = rowForCode(manager.devices(), 111)
+                                    .value(QStringLiteral("records"))
+                                    .toList()
+                                    .first()
+                                    .toMap()
+                                    .value(QStringLiteral("fields"))
+                                    .toList();
+    QCOMPARE(fields.size(), 2);
+    QCOMPARE(fields.at(0).toMap().value(QStringLiteral("name")).toString(), QStringLiteral("temperature"));
+    QCOMPARE(fields.at(0).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("25.5"));
+    QCOMPARE(fields.at(1).toMap().value(QStringLiteral("name")).toString(), QStringLiteral("humidity"));
+    QCOMPARE(fields.at(1).toMap().value(QStringLiteral("value")).toString(), QStringLiteral("60"));
+}
+
+void DeviceStatusManagerTest::_testValueInvalidRecordHidesFields()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 5 /*battery*/, 7)));
+
+    // flags = TIMESTAMP_VALID | VALUE_INVALID；字段是全零占位（电压故意写有效值，
+    // 证明遮蔽来自记录级标志，而不是逐字段哨兵）。
+    QByteArray record = makeRecord(39, 0, 7, 1);
+    record[2] = static_cast<char>(0x02 | 0x04);  // TIMESTAMP_VALID | VALUE_INVALID
+    const float voltage = 12.6f;
+    std::memcpy(record.data() + 9, &voltage, sizeof(voltage));
+    QVERIFY(sendResponse(manager, makeRespPage(1, 6, 39, 1, 0x1234, 0, 1, 1, record)));
+
+    const QVariantList records = rowForCode(manager.devices(), 6).value(QStringLiteral("records")).toList();
+    QCOMPARE(records.size(), 1);
+    const QVariantMap recordRow = records.first().toMap();
+    QVERIFY(recordRow.value(QStringLiteral("valueInvalid")).toBool());
+
+    const QVariantList fields = recordRow.value(QStringLiteral("fields")).toList();
+    QCOMPARE(fields.size(), 13);
+    for (const QVariant& value : fields) {
+        const QVariantMap field = value.toMap();
+        QVERIFY(!field.value(QStringLiteral("valid")).toBool());
+        QCOMPARE(field.value(QStringLiteral("value")).toString(), QStringLiteral("—"));
+    }
 }
 
 void DeviceStatusManagerTest::_testMultiPageAssembly()
