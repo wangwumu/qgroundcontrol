@@ -34,10 +34,10 @@ var taskCardGap = 6
 
 
 //--------------------------------------------------------------------------
-// 弹框宽度
+// 弹框宽度与位置
 //--------------------------------------------------------------------------
 
-/// 动作弹框的宽度 = 右边栏宽（四舍五入），封顶 95% 窗宽。
+/// 动作弹框的宽度 = 右栏宽 − 任务卡**左**留白 − 任务卡**右**留白，封顶 95% 窗宽。
 ///
 /// ‼️ 2026-11-22：宽度**只跟右边栏**。原先七处各写一份
 ///     `min(round(max(rightPanelWidth, 320) * uiTextScaleFactor), round(width * 0.95))`，
@@ -50,13 +50,51 @@ var taskCardGap = 6
 ///     ⇒ 内容适配交给：正文 `wrapMode: Text.Wrap`、按钮行 `Flow`（同 TaskListPanel 2026-11-05
 ///        「参数优先 + 折行」的口径），机位格 `Flow`。
 ///
+/// ‼️ 2026-11-28（**三轮**，后两轮的判据都是用户给的，别只按第一轮理解）：
+///    · 第一轮：右栏右缘**正好压在窗口内容区右缘**上（`OpsShell.rightPanel` 锚 `right: parent.right`），
+///      弹框与右栏等宽 ⇒ 它的 1 px 边框落在窗口**最后一列像素**；窗口最大化时那一列就是
+///      **屏幕边缘**（Windows 最大化窗口左右各有几像素在屏外；Android 全屏没有这层差）
+///      ⇒ 用户看到的「右侧边线出了屏幕边界」。实测（1920 窗、右栏 384、截图裁右 446 px）：
+///      弹框 63…445、任务卡 74…424 —— 左距 11≈`_taskCardMargin`、右距 21≈`_taskCardRightGap`，
+///      三个数正好把 384 对平，证明宽度**没有**超过右栏，超出的是边框那一列。
+///    · 第二轮（用户原话）：「你这个右边界对齐方式就有点随意了，建议你右侧与任务卡片有边界对齐」
+///      ⇒ 右缘不再用某个手调常数，而是**与任务卡右缘对齐**：少掉的那一截就是卡片在右栏内的
+///      右留白（站点视图 = `_taskCardRightGap`，其中一部分是 QGCListView 的竖向滚动指示条）。
+///      这样"不出屏"是**对齐的副产品**，不是靠一个数字碰巧躲开。
+///    · 第三轮（用户原话）：「干脆左边缘也与任务卡片左边缘对齐」⇒ 左缘同样对齐卡片左缘
+///      （站点视图 = `_taskCardMargin`）。**两侧都对齐卡片**之后，弹框与卡片同宽同列：
+///      `x` 与 `width` 各自读一个 gap，`x + width` 恒 = 窗口宽 − `rightGap`。
+///    `leftGap` / `rightGap` 由**调用点**传 `<视图>.dialogLeftGap` / `<视图>.dialogRightGap`
+///    （本文件读不到 QML 属性）。传 0 / 不传 / 负数 / 非数 ⇒ 该侧退回「贴右栏边缘」的旧行为。
+///
 /// ⚠️ 实参必须是**调用点上算好的数值**，不能传视图对象进来读属性：本文件是
 ///    `.pragma library`，库函数里的属性读取**不注册绑定依赖**（见文件头），
 ///    传对象会让宽度在窗口缩放后停在旧值。
-function panelDialogWidth(panelWidth, viewWidth) {
+function panelDialogWidth(panelWidth, viewWidth, leftGap, rightGap) {
     if (!(panelWidth > 0) || !(viewWidth > 0)) return 0
-    // 95% 只是防呆：右栏硬上限 45% 窗宽，正常永远够不着。
+    return Math.max(0, _panelDialogSpan(panelWidth, viewWidth)
+                       - _panelDialogGap(leftGap) - _panelDialogGap(rightGap))
+}
+
+/// 弹框的**左缘** = 右栏左缘 + 任务卡左留白（`leftGap`）= 任务卡左缘。
+/// ‼️ 与右缘各读各的 gap：改一侧不许把另一侧带着跑。
+/// 必须与本文件的 `panelDialogWidth` 同一个「右栏宽」口径（含 95% 防呆），
+/// 否则两处各自四舍五入会出现 1 px 的缝。
+function panelDialogX(panelWidth, viewWidth, leftGap) {
+    if (!(panelWidth > 0) || !(viewWidth > 0)) return 0
+    return Math.round(viewWidth) - _panelDialogSpan(panelWidth, viewWidth)
+           + _panelDialogGap(leftGap)
+}
+
+/// 上面两个函数共用的「右栏宽」口径（含 95% 窗宽防呆），不对外。
+function _panelDialogSpan(panelWidth, viewWidth) {
     return Math.min(Math.round(panelWidth), Math.round(viewWidth * 0.95))
+}
+
+/// 卡片内缩量的清洗：只认有限正数，其余（不传 / 0 / 负数 / 非数）一律按 0
+/// ⇒ 该侧退回「贴右栏边缘」的旧行为，不产生负数宽度、也不抛错。
+function _panelDialogGap(gap) {
+    return (typeof gap === "number" && isFinite(gap) && gap > 0) ? Math.round(gap) : 0
 }
 
 

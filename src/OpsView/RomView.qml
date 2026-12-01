@@ -980,6 +980,16 @@ OpsShell {
     //    该注释里已实测过「本模块没有任何 ScrollBar」，压到 0 不会挤到谁。
     readonly property real _panelCardMargin: 0
     readonly property real _panelCardRightGap: 0
+    // 动作弹框与**本视图的**任务卡同宽同列（`OpsShell` 那两个 `dialog*Gap` 的声明处有判据）。
+    // ‼️ 卡片离右栏边缘的距离**不是**零，也**不是**骨架那 10 / 20：上面两个 `_panelCard*`
+    //    只决定「卡片在**段框内**的留白」，卡片离右栏边缘还有段框的两层：
+    //      `Layout.left/rightMargin: 6`（段框在 `ColumnLayout` 里的左右空位）
+    //    + `anchors.margins: 2`（段框内那层 `anchors.fill` 的留白）
+    //    ⇒ 卡片左缘 = 右栏左缘 + **8**、右缘 = 右栏右缘 − **8**。骨架缺省吃的是站点视图的
+    //    10 / 20，照抄会让弹框与卡片在两侧各错开几个像素。
+    //    用户 2026-11-28 三轮裁定统一为「弹框与任务卡边缘对齐」。
+    dialogLeftGap:  8
+    dialogRightGap: 8
 
     // 槽 ①（commandBarExtras）本视图不填，见文件头注释。
     rightPanelContent: Component {
@@ -1204,10 +1214,11 @@ OpsShell {
     OpsDialog {
         id: resumeConfirmDialog
         parent: romView
-        // ‼️ 2026-11-22：宽度只跟右栏（去掉 320 下限与字号因子），规则单点在
-        //    `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
-        width: OpsCommon.panelDialogWidth(romView.rightPanelWidth, romView.width)
-        x: romView.width - width
+        // ‼️ 2026-11-22：宽度拴在右栏上（去掉 320 下限与字号因子）；2026-11-28 三轮定稿为
+        //    **与任务卡同宽同列** —— 本视图任务卡两侧各内缩 8（见文件上方 `dialogLeftGap`），
+        //    规则单点在 `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
+        width: OpsCommon.panelDialogWidth(romView.rightPanelWidth, romView.width, romView.dialogLeftGap, romView.dialogRightGap)
+        x: OpsCommon.panelDialogX(romView.rightPanelWidth, romView.width, romView.dialogLeftGap)
         y: (romView.height - height) / 2
         modal: true
         title: qsTr("继续完成航线任务")
@@ -1281,10 +1292,11 @@ OpsShell {
     OpsDialog {
         id: emergencyLandingConfirmDialog
         parent: romView
-        // ‼️ 2026-11-22：宽度只跟右栏（去掉 320 下限与字号因子），规则单点在
-        //    `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
-        width: OpsCommon.panelDialogWidth(romView.rightPanelWidth, romView.width)
-        x: romView.width - width
+        // ‼️ 2026-11-22：宽度拴在右栏上（去掉 320 下限与字号因子）；2026-11-28 三轮定稿为
+        //    **与任务卡同宽同列** —— 本视图任务卡两侧各内缩 8（见文件上方 `dialogLeftGap`），
+        //    规则单点在 `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
+        width: OpsCommon.panelDialogWidth(romView.rightPanelWidth, romView.width, romView.dialogLeftGap, romView.dialogRightGap)
+        x: OpsCommon.panelDialogX(romView.rightPanelWidth, romView.width, romView.dialogLeftGap)
         y: (romView.height - height) / 2
         modal: true
         title: qsTr("确认迫降")

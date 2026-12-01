@@ -470,6 +470,21 @@ Item {
     // 中两个卡片的间隔」，方向本就该是这个。值不变（10），两个视图因此天然同值。
     readonly property real _taskCardMargin: 10
 
+    /// 动作弹框（`OpsCommon.panelDialogWidth/x` 的后两个实参）两侧的卡片内缩量。
+    /// 判据是用户 2026-11-28 三轮给定的一条：**弹框与任务卡同宽同列** ——
+    ///   第二轮「你这个右边界对齐方式就有点随意了，建议你右侧与任务卡片有边界对齐」；
+    ///   第三轮「干脆左边缘也与任务卡片左边缘对齐」。
+    /// 所以 `dialogLeftGap` / `dialogRightGap` 各自 = **本视图任务卡离右栏左/右缘的距离**，
+    /// 不是手调常数；对齐到卡片之后 PC 上"边框压在屏幕边缘"也就顺带没了。
+    /// ‼️ 缺省值只对**站点视图**成立：那儿的卡片左缘 = 右栏左缘 + `_taskCardMargin`、
+    ///    右缘 = 右栏右缘 − `_taskCardRightGap`（`TaskListPanel` 的 `leftMargin` / 委托宽度）。
+    ///    RomView 的卡片外面还套着段框（`Layout.left/rightMargin: 6` + `anchors.margins: 2`）
+    ///    ⇒ 两侧都是 8，由 `RomView` **覆写这两个属性**（见其声明处）。
+    ///    哪一边的卡片留白改了，这边就得跟着复核 —— 判据统一是「弹框与卡片同宽同列」。
+    /// ⚠️ 默认值取那两个卡片常量而不是字面量 10/20：卡片留白改一次，弹框跟着走。
+    property real dialogLeftGap:  _taskCardMargin
+    property real dialogRightGap: _taskCardRightGap
+
     // 右边栏宽度**严格按参数**折算（Layout 设置组），没有 340/292 之类的硬下限；内容适配由
     // 仪表簇缩放与任务卡按钮夹紧/折行承担（2026-11-05 用户裁定「参数优先」）。
     // 站点视图下按机位图**所需宽**在下限与上限之间取值，其余视图恒取下限。
@@ -3095,20 +3110,21 @@ Item {
     OpsDialog {
         id: handoverDialog
         parent: opsShell
-        // 宽度 = 右边栏宽、右边缘贴窗口右缘、上部与**那条交接对应的任务卡片**下缘对齐——
+        // 宽度与右边栏那一列对齐、上部与**那条交接对应的任务卡片**下缘对齐——
         // 与签出确认框（`OpsView.actionConfirmDialog`）同一套规则（用户 2026-09-28 要求）。
         // 原先没写 `x`/`y`，`Dialog` 缺省落 (0,0) ⇒ 用户报的"左上角"。
         // ‼️ 与签出确认框唯一的差别在**锚点怎么来**：那个框只由"点卡片上的按钮"触发，坐标随
         //    信号带回；这个框还能由**待办到达自动弹出**（`_notifyNewPending`），那一路没有触发
         //    卡片 ⇒ 按 `task_id` 回列表里找（`_handoverAnchorFn`，视图侧注入）。两条路都收进
         //    `_handoverAnchorY`，这里只管消费，不认识自己是被谁打开的。
-        // ‼️ 2026-11-22：宽度只跟右栏（去掉 320 下限与字号因子），规则单点在
-        //    `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
-        width: OpsCommon.panelDialogWidth(opsShell.rightPanelWidth, opsShell.width)
-        x: opsShell.width - width
+        // ‼️ 2026-11-22：宽度拴在右栏上（去掉 320 下限与字号因子）；2026-11-28 三轮定稿为
+        //    **与任务卡同宽同列** —— 两侧内缩各减各的，规则单点在 `OpsCommon.panelDialogWidth`。
+        //    内容由正文折行、按钮 `Flow` 折行适配。
+        width: OpsCommon.panelDialogWidth(opsShell.rightPanelWidth, opsShell.width, opsShell.dialogLeftGap, opsShell.dialogRightGap)
+        x: OpsCommon.panelDialogX(opsShell.rightPanelWidth, opsShell.width, opsShell.dialogLeftGap)
         // 卡片靠下时向上收，别顶出屏幕底；无锚点（交接对应的任务不在本视图列表里，或卡片滚出
         // 可视区）则垂直居中——兜底与 `actionConfirmDialog` 的 `_confirmAnchorY < 0` 那条一致。
-        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框与右栏等宽后正文折行更多，极小窗口
+        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框宽度跟着窄右栏走之后正文折行更多，极小窗口
         //    （横屏手机）里高度可能超过窗口，原式会给出负 `y`，把标题和正文顶到窗口上方。
         //    ⚠️ 只保证"从上缘起可见"；比窗口还高时仍需滚动才能看完（尚未实现）。
         y: opsShell._handoverAnchorY < 0
@@ -3235,11 +3251,12 @@ Item {
     OpsDialog {
         id: handoverGoneDialog
         parent: opsShell
-        // ‼️ 2026-11-22：宽度只跟右栏（去掉 320 下限与字号因子），规则单点在
-        //    `OpsCommon.panelDialogWidth`。内容由正文折行、按钮 `Flow` 折行适配。
-        width: OpsCommon.panelDialogWidth(opsShell.rightPanelWidth, opsShell.width)
-        x: opsShell.width - width
-        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框与右栏等宽后正文折行更多，极小窗口
+        // ‼️ 2026-11-22：宽度拴在右栏上（去掉 320 下限与字号因子）；2026-11-28 三轮定稿为
+        //    **与任务卡同宽同列** —— 两侧内缩各减各的，规则单点在 `OpsCommon.panelDialogWidth`。
+        //    内容由正文折行、按钮 `Flow` 折行适配。
+        width: OpsCommon.panelDialogWidth(opsShell.rightPanelWidth, opsShell.width, opsShell.dialogLeftGap, opsShell.dialogRightGap)
+        x: OpsCommon.panelDialogX(opsShell.rightPanelWidth, opsShell.width, opsShell.dialogLeftGap)
+        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框宽度跟着窄右栏走之后正文折行更多，极小窗口
         //    （横屏手机）里高度可能超过窗口，原式会给出负 `y`，把标题和正文顶到窗口上方。
         //    ⚠️ 只保证"从上缘起可见"；比窗口还高时仍需滚动才能看完（尚未实现）。
         y: opsShell._handoverAnchorY < 0

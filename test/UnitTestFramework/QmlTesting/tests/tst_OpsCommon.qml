@@ -3301,6 +3301,152 @@ TestCase {
     }
 
     //-------------------------------------------------------------------------
+    // 动作弹框的几何（用户 2026-11-28 三轮，终态：**与任务卡同宽同列**）
+    //
+    //   实测（1920 宽窗口、右栏 384、截图裁右 446 px）：弹框 63…445、任务卡 74…424
+    //   —— 左距 11≈`_taskCardMargin`、右距 21≈`_taskCardRightGap`。原先弹框与右栏等宽，
+    //   右缘压在窗口最后一列（最大化时就是屏幕边缘，1 px 边框看起来"出界"）。
+    //   第一轮修「不出屏」→ 第二轮「右缘对齐卡片」→ 第三轮「左缘也对齐卡片」。
+    //-------------------------------------------------------------------------
+
+    /// 两侧都对齐任务卡：x = 右栏左缘 + 左留白，宽 = 右栏宽 − 左留白 − 右留白。
+    function test_panelDialogGeometry_bothEdgesFollowTaskCard() {
+        var panelW = 384, viewW = 1920, leftGap = 10, rightGap = 20
+        var x = OpsCommon.panelDialogX(panelW, viewW, leftGap)
+        var w = OpsCommon.panelDialogWidth(panelW, viewW, leftGap, rightGap)
+        compare(x, viewW - panelW + leftGap, "左缘 = 任务卡左缘（右栏左缘 + 左留白）")
+        compare(w, panelW - leftGap - rightGap, "宽 = 右栏宽 − 两侧留白（= 卡片宽）")
+        compare(x + w, viewW - rightGap, "右缘 = 任务卡右缘（离窗口右缘 rightGap）")
+    }
+
+    /// 两个留白各自独立：只给左留白时右缘仍贴右栏右缘，只给右留白时左缘仍贴右栏左缘。
+    function test_panelDialogGeometry_gapsAreIndependent() {
+        compare(OpsCommon.panelDialogX(384, 1920, 10), 1920 - 384 + 10, "左留白只影响左缘")
+        compare(OpsCommon.panelDialogWidth(384, 1920, 10, 0), 374, "只给左留白")
+        compare(OpsCommon.panelDialogWidth(384, 1920, 0, 20), 364, "只给右留白")
+        compare(OpsCommon.panelDialogX(384, 1920), 1920 - 384, "不给左留白 ⇒ 贴右栏左缘")
+    }
+
+    /// 留白不可用（不传 / 0 / 负数 / 非数）⇒ 该侧退回「贴右栏边缘」的旧行为，不抛错也不出负宽。
+    function test_panelDialogGeometry_missingGapFallsBackToPanelEdge() {
+        compare(OpsCommon.panelDialogWidth(384, 1920), 384, "不传 ⇒ 与右栏等宽")
+        compare(OpsCommon.panelDialogWidth(384, 1920, 0, 0), 384, "两侧都是 0 ⇒ 与右栏等宽")
+        compare(OpsCommon.panelDialogWidth(384, 1920, -5, NaN), 384, "负数 / 非数按 0 处理")
+        compare(OpsCommon.panelDialogWidth(384, 1920, 999, 999), 0, "留白吃满 ⇒ 宽 0 而不是负数")
+    }
+
+    /// 窄窗（右栏宽 > 95% 窗宽）走 95% 防呆，且左右两条边仍互不打架。
+    function test_panelDialogGeometry_narrowWindowKeeps95PercentCap() {
+        var panelW = 500, viewW = 500, leftGap = 10, rightGap = 20
+        var x = OpsCommon.panelDialogX(panelW, viewW, leftGap)
+        var w = OpsCommon.panelDialogWidth(panelW, viewW, leftGap, rightGap)
+        compare(x, Math.round(viewW * 0.05) + leftGap, "左缘按 95% 封顶后的位置")
+        compare(w, Math.round(viewW * 0.95) - leftGap - rightGap)
+        compare(x + w, viewW - rightGap)
+    }
+
+    /// 非法输入（0 / 负数 / NaN）⇒ x 与 width 都回 0，不产生负值。
+    function test_panelDialogGeometry_invalidInputsAreZero() {
+        compare(OpsCommon.panelDialogX(0, 1920, 10), 0)
+        compare(OpsCommon.panelDialogWidth(0, 1920, 10, 20), 0)
+        compare(OpsCommon.panelDialogX(384, 0, 10), 0)
+        compare(OpsCommon.panelDialogWidth(384, 0, 10, 20), 0)
+        compare(OpsCommon.panelDialogX(NaN, 1920, 10), 0)
+        compare(OpsCommon.panelDialogWidth(384, NaN, 10, 20), 0)
+    }
+
+    /// 起点航点量进 `routeAltitudeBounds`：键名 + `pick` 口径。
+    /// 后端模型是 `json:"start_waypoint_id,omitempty"`（可空列）⇒ 键**可能整体缺失**，
+    /// `pick(undefined)` 与 `pick(null)` 都必须回 `null`（不是 0、不是 NaN）。
+    function test_routeAltitudeBounds_picksStartWaypointId() {
+        compare(OpsCommon.routeAltitudeBounds({ start_waypoint_id: 11 }).startWaypointId, 11,
+                "键名 startWaypointId ← route.start_waypoint_id")
+        compare(OpsCommon.routeAltitudeBounds({}).startWaypointId, null,
+                "键缺失（omitempty）⇒ null")
+        compare(OpsCommon.routeAltitudeBounds({ start_waypoint_id: null }).startWaypointId, null,
+                "可空列 NULL ⇒ pick 回 null")
+        compare(OpsCommon.routeAltitudeBounds({ start_waypoint_id: "11" }).startWaypointId, null,
+                "非 number ⇒ null")
+    }
+
+    //-------------------------------------------------------------------------
+    // 起点裁决（2026-11-28 用户裁定）
+    //
+    //   「站点航点、机位坐标、home 可以认为是一个（即便他们间有些许差别）……
+    //    如果你选了 home 作为起点，那么站点坐标、机位坐标都不要入航线。」
+    //
+    // 判据是**首项 id === 航线起点航点 id**，不是坐标：三者坐标本来就「有些许差别」
+    // （站点 1 实数据里最远机位距站点中心 ≈177 m）⇒ 坐标判据会失效。
+    // 不删的后果有实测：`15_52_48.ulg` 起飞后向北飞 84 点、再 180° 掉头回 home，
+    // 画面上就是"转一大圈之后才去目的航点"。
+    //-------------------------------------------------------------------------
+
+    /// 首项就是起点航点 ⇒ 删掉它，其余原序保留。
+    function test_dropRouteStartWaypoint_dropsLeadingStartWaypoint() {
+        var wps = [_wp(40.140578, 117.121397, 50.0, 16, 11),   // 起点站点（与 home 同址）
+                   _wp(40.117950, 116.424789, 50.0, 16, 12)]
+        var out = OpsCommon.dropRouteStartWaypoint(wps, 11)
+        compare(out.length, 1, "首项是起点航点 ⇒ 删")
+        compare(out[0].id, 12, "其余项按原序保留")
+        verify(out !== wps, "删了就必须是**新数组**（不得改写入参）")
+    }
+
+    /// 首项不是起点航点（起点航点没出现在 table_route_waypoint 里）⇒ 一个都不删。
+    function test_dropRouteStartWaypoint_keepsWhenFirstIsAnotherWaypoint() {
+        var wps = [_wp(40.117950, 116.424789, 50.0, 16, 12)]
+        var out = OpsCommon.dropRouteStartWaypoint(wps, 11)
+        compare(out.length, 1, "首项 id ≠ 起点 ⇒ 不删")
+        verify(out === wps, "未命中时原样返回入参（同一引用，不复制）")
+    }
+
+    /// 起点航点出现在**列表中段** ⇒ 不删：那是「绕回起点」的真实航点。
+    function test_dropRouteStartWaypoint_doesNotDropMidListMatch() {
+        var wps = [_wp(40.117950, 116.424789, 50.0, 16, 12),
+                   _wp(40.140578, 117.121397, 50.0, 16, 11)]   // 绕回起点
+        var out = OpsCommon.dropRouteStartWaypoint(wps, 11)
+        compare(out.length, 2, "只删首项；中段同 id 航点必须保留")
+        verify(out === wps, "未命中首项 ⇒ 原样返回")
+    }
+
+    /// `startWaypointId` 不可用 ⇒ 不删、不猜（fail-open；少删只退回旧行为）。
+    function test_dropRouteStartWaypoint_keepsWhenStartIdUnusable() {
+        var wps = [_wp(40.140578, 117.121397, 50.0, 16, 11)]
+        compare(OpsCommon.dropRouteStartWaypoint(wps, null).length, 1, "null ⇒ 不删")
+        compare(OpsCommon.dropRouteStartWaypoint(wps, undefined).length, 1, "键缺失 ⇒ 不删")
+        compare(OpsCommon.dropRouteStartWaypoint(wps, NaN).length, 1, "NaN ⇒ 不删")
+        compare(OpsCommon.dropRouteStartWaypoint(wps, 0).length, 1, "0 ⇒ 不删")
+        compare(OpsCommon.dropRouteStartWaypoint(wps, "11").length, 1,
+                "字符串 \"11\" ⇒ 不删（严格相等，与 _endWaypointIndex 同口径）")
+    }
+
+    /// 首项 `id` 缺失/非 number ⇒ 不删（**不**按坐标兜底）。
+    function test_dropRouteStartWaypoint_requiresNumericFirstId() {
+        var wps = [_wp(40.140578, 117.121397, 50.0, 16)]   // id = undefined
+        compare(OpsCommon.dropRouteStartWaypoint(wps, 11).length, 1)
+    }
+
+    /// 组合用例（真实形状）：`table_route_waypoint` 里**起点与终点都登记**
+    /// （本机 2026-09-26 副本的 RT-006 = `1@0,2@1`（start=1,end=2）、RT-SITL01 = `26@0,27@1,28@2`；
+    ///  云端权威库 23 同形）。删掉起点后，`appendLandingWaypoint` 必须仍判「末项已是终点」
+    /// ⇒ 原样返回；若判错就会**再追加一个终点**，飞机多飞一段。
+    function test_dropRouteStartWaypoint_thenAppendLandingKeepsEndLast() {
+        var start = _wp(40.140578, 117.121397, 50.0, 16, 11)
+        var end   = _wp(40.117950, 116.424789, 50.0, 16, 12)
+        var dropped = OpsCommon.dropRouteStartWaypoint([start, end], 11)
+        compare(dropped.length, 1, "删掉起点后只剩终点")
+        var landed = OpsCommon.appendLandingWaypoint(dropped, 12, end.lat, end.lon, 40.0)
+        compare(landed.length, 1, "末项已是终点 ⇒ 不追加（否则会多出一个终点）")
+        compare(landed[0].id, 12, "留下的仍是终点航点")
+    }
+
+    /// 空 / null / undefined 输入不抛错，回空数组。
+    function test_dropRouteStartWaypoint_emptyAndNullAreSafe() {
+        compare(OpsCommon.dropRouteStartWaypoint([], 11).length, 0)
+        compare(OpsCommon.dropRouteStartWaypoint(null, 11).length, 0)
+        compare(OpsCommon.dropRouteStartWaypoint(undefined, 11).length, 0)
+    }
+
+    //-------------------------------------------------------------------------
     // W1（2026-10-01）：NRRSM「一个 AGL 米值是否已设定」的可测谓词
     //
     // ‼️ `0` 在本系统里是「未设定」的**编码**，不是「贴地飞」这个合法高度 ——

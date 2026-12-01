@@ -2621,11 +2621,11 @@ OpsShell {
         //    ⚠️ `y` **不读 `_confirmAnchorY`**：本框由"降落校验未通过/指令下发失败"弹出，
         //       触发它的**不是某张卡片上的按钮** ⇒ 没有锚点来源，读了只会用到上一次动作
         //       留下的残值、贴着一张不相干的卡片。故直接垂直居中。
-        // ‼️ 2026-11-22：宽度**去掉 320 下限与字号因子**，只跟右栏（规则单点在
+        // ‼️ 2026-11-22：宽度**去掉 320 下限与字号因子**，拴在右栏上（规则单点在
         //    `OpsCommon.panelDialogWidth`）。旧式的两项在宽窗下看不出、窄窗/平板上会把
-        //    弹框顶得比右栏宽。
-        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width)
-        x: opsView.width - width
+        //    弹框顶得比右栏宽。‼️ 2026-11-28 三轮定稿：再收成**与任务卡同宽同列**。
+        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap, opsView.dialogRightGap)
+        x: OpsCommon.panelDialogX(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap)
         y: (opsView.height - height) / 2
         modal: true
         title: qsTr("降落被阻止")
@@ -2686,14 +2686,15 @@ OpsShell {
     OpsDialog {
         id: slotDialog
         parent: opsView
-        // ‼️ 宽度 = 右边栏宽（用户 2026-10-08 第四轮要求与右栏等宽）。原为**硬编码 360**，
+        // ‼️ 宽度跟着右边栏走（用户 2026-10-08 第四轮要求与右栏同列；2026-11-28 三轮定稿为
+        //    **与任务卡同宽同列**）。原为**硬编码 360**，
         //    而右栏是**可变宽**的 —— `rightPanelWidth` = 站点视图下
         //    `clamp(机位图所需宽, 下限, 上限)`（下限/上限按窗口宽比例折算，见 OpsShell 的声明）。
         // ‼️ 2026-11-22：规则单点在 `OpsCommon.panelDialogWidth`（去掉 320 下限与字号因子）。
         //    与 `actionConfirmDialog` / `handoverDialog` 逐字同款。
         // ⚠️ 宽度变成可变值后，下面机位格 `Flow` 的**列数会随栏宽变**（原注释按 360 算的
         //    固定 3 列已失效）—— 这是 `Flow` 的正常行为，不需要按宽度补分支。
-        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width)
+        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap, opsView.dialogRightGap)
         modal: true
         // ‼️ 位置与 `actionConfirmDialog` **逐字同款**：贴右边栏、上部对齐**触发它的那张任务卡片**
         //    的下缘（留 6px，卡片靠下时向上收，别顶出屏幕底）。用户 2026-10-08 第三轮：
@@ -2702,8 +2703,8 @@ OpsShell {
         //    （同一个坑 `actionConfirmDialog` 在 2026-09-28 已经踩过一次）。
         //    锚点由 `_beginLandFlow` / `onAssignSlotRequested` 在 `open()` 之前写入
         //    —— 两个入口都写，缺一个就会用到上一次动作的残留值。
-        x: opsView.width - width
-        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框与右栏等宽后正文折行更多，极小窗口
+        x: OpsCommon.panelDialogX(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap)
+        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框宽度跟着窄右栏走之后正文折行更多，极小窗口
         //    （横屏手机）里高度可能超过窗口，原式会给出负 `y`，把标题和正文顶到窗口上方。
         //    ⚠️ 只保证"从上缘起可见"；比窗口还高时仍需滚动才能看完（尚未实现）。
         y: opsView._confirmAnchorY < 0
@@ -2893,14 +2894,15 @@ OpsShell {
     OpsDialog {
         id: actionConfirmDialog
         parent: opsView
-        // 宽度 = 右边栏宽、右边缘贴窗口右缘（用户 2026-09-28）。原先没写 `x`/`y`，
+        // 宽度对齐右边栏那一列（用户 2026-09-28；2026-11-28 三轮定稿：**与任务卡同宽同列**，
+        // 两侧各让出任务卡的内缩量）。原先没写 `x`/`y`，
         // `Dialog` 缺省落在 (0,0) ⇒ 看起来在屏幕左上角。
         // ‼️ 2026-11-22：规则单点在 `OpsCommon.panelDialogWidth`（去掉 320 下限与字号因子）——
         //    右栏窄于 320 时，按钮行由下面的 `Flow` 折行承接，不再靠加宽弹框。
-        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width)
-        x: opsView.width - width
+        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap, opsView.dialogRightGap)
+        x: OpsCommon.panelDialogX(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap)
         // 上部与**触发它的那张任务卡片**的下缘对齐，留 6px。卡片靠下时向上收，别顶出屏幕底。
-        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框与右栏等宽后正文折行更多，极小窗口
+        // ‼️ 2026-11-22：再夹 `Math.max(0, …)` —— 弹框宽度跟着窄右栏走之后正文折行更多，极小窗口
         //    （横屏手机）里高度可能超过窗口，原式会给出负 `y`，把标题和正文顶到窗口上方。
         //    ⚠️ 只保证"从上缘起可见"；比窗口还高时仍需滚动才能看完（尚未实现）。
         y: opsView._confirmAnchorY < 0
