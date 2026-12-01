@@ -118,6 +118,11 @@ Item {
     property real _endWaypointId:    NaN   // 航线终点航点 id（table_route.end_waypoint_id）
     property real _endLat:           NaN   // 该航点纬度（WGS84 度）
     property real _endLon:           NaN   // 该航点经度（WGS84 度）
+    // 起点裁决（2026-11-28 用户裁定）：航线起点航点 id（table_route.start_waypoint_id）。
+    // 首项若就是它，说明"起点站点 = 飞机所在 home" ⇒ 该点**不进入航线**
+    // （理由与判据见 `OpsCommon.dropRouteStartWaypoint`；不删的后果是固定翼起飞后 180° 绕圈）。
+    // ⚠️ 与 `_endWaypointId` 同理：这是航点 id（整数），与上面那些米 / 度**单位不同**。
+    property real _startWaypointId:  NaN
 
     // D6 生效值 = 两侧大者（航线的 `*AltAGL` 与站点的 `*ClearAGL`）。
     // ‼️ **D6 合成规则（`max` 那一步）的单点定义 = `OpsCommon.nrrsmEffectiveAGL`**（B7，2026-10-01）；
@@ -261,6 +266,8 @@ Item {
             _endWaypointId   = bounds.endWaypointId === null ? NaN : bounds.endWaypointId
             _endLat          = bounds.endLat        === null ? NaN : bounds.endLat
             _endLon          = bounds.endLon        === null ? NaN : bounds.endLon
+            // 起点航点 id（2026-11-28）：可空列 + `omitempty` ⇒ `bounds.startWaypointId` 可能是 `null`。
+            _startWaypointId = bounds.startWaypointId === null ? NaN : bounds.startWaypointId
             _fetchWaypoints(routeId)
         })
     }
@@ -381,6 +388,7 @@ Item {
         _endWaypointId    = NaN
         _endLat           = NaN
         _endLon           = NaN
+        _startWaypointId  = NaN
         _state = "idle"
         _statusText = ""
     }
@@ -448,6 +456,17 @@ Item {
         //
         // ‼️ 空序列必须在**这里**先拦下，原因见下一行注释。
         if (!wps || !wps.length) return _fail(qsTr("航线没有可用航点，无法下发"))
+        // ①b 起点裁决（2026-11-28 用户裁定）：站点航点 / 机位坐标 / home 视为同一个点 ——
+        //     若列表**首项**就是航线起点航点，它**不进入航线**。
+        //     机制：84 起飞点由本文件 ④c 外移到 home 沿机位朝向前方 `vtolTransitionDistance` 米；
+        //     PX4 在过渡完成后**先把 84 点当普通航点飞过去**（`mission.cpp` 的
+        //     `do_need_move_to_takeoff()` → `TRANSITION_AFTER_TAKEOFF`），再飞下一项。
+        //     下一项若就在 home，固定翼必须 180° 掉头 ⇒ 2026-11-28 SITL 实测的「绕一大圈」。
+        //     判据（首项 id === 起点航点 id）、为什么只删首项、为什么不按坐标比较，
+        //     全部写在 `OpsCommon.dropRouteStartWaypoint` 的函数头注释里。
+        //     ‼️ 删完必须再判一次空：只剩起点航点的航线 ⇒ 与"航线本来就没点"同一句文案。
+        wps = OpsCommon.dropRouteStartWaypoint(wps, _startWaypointId)
+        if (!wps.length) return _fail(qsTr("航线没有可用航点，无法下发"))
         // A1：把「降落站点对应的航点」追加为**末项**（裁定 R-A1，2026-10-01）。
         // ‼️ 空序列必须在**上面那一行**拦下，不能只靠本行：
         //    `appendLandingWaypoint` 对空输入也回 `[]`（它是纯函数，"空"与"降落点不可用"

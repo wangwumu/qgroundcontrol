@@ -2433,6 +2433,45 @@ function homeReturnWaypoint(waypoints, takeoffSiteId) {
     return best
 }
 
+/// 起点裁决（2026-11-28 用户裁定）：**航线起点航点不进入下发航线**。
+///
+/// 用户原话：「站点航点、机位坐标、home 可以认为是一个（即便他们间有些许差别），
+/// 或者说，如果你选了 home 作为起点，那么站点坐标、机位坐标都不要入航线。」
+///
+/// 背景：起飞项（`MAV_CMD_NAV_VTOL_TAKEOFF`，84）的坐标由 QGC 放在 `home` 沿机位朝向
+/// 偏移 `vtolTransitionDistance` 米处（见 `OpsRouteSync.qml` 的 ④c 段）。PX4 的 84
+/// 状态机在过渡完成后**会先把 84 点当普通航点飞过去**（`mission.cpp` 的
+/// `do_need_move_to_takeoff()` → `TRANSITION_AFTER_TAKEOFF`），再飞下一项。
+/// 若下一项就是起点站点本身（与 home 同址），固定翼必须 180° 掉头 —— 2026-11-28 的
+/// SITL 实测（`rootfs/log/2026-11-27/15_52_48.ulg`）表现为「起飞后绕一大圈再回来」：
+/// t=48 s 转 FW 后向北飞 300 m 到 84 点，t=64 s 任务推进到下一项（就在 home），
+/// 飞机冲过 84 点约 150 m 后左转 180°，t≈98 s 才回到 home。
+///
+/// 判据：**首项 `id === startWaypointId`**（`table_route.start_waypoint_id`）。
+/// ‼️ **不按坐标比较**：站点航点、机位坐标、home 三者本来就「有些许差别」（站点 1 实数据：
+///    最远机位距站点中心 ≈177 m，见 `tst_OpsCommon.qml` 的
+///    `test_siteCenteredCircle_site1RealSlots`，那里断言半径落在 150~200 m），
+///    坐标相等判据会失效；而起点航点的**身份**是确定的 —— 建单侧的闸也保证航线起点航点
+///    落在起飞场地的认领航点上（`task_route_entry_site_test.go` 的判据）。
+/// ‼️ **只删首项**：同一个航点 id 若在列表中段再次出现，那是「绕回起点」的真实航点，
+///    不能删（删了会让飞机少飞一段用户画过的路）。
+/// ‼️ `startWaypointId` 不可用（`null`/键缺失/非 number/<=0）⇒ **原样返回、不猜**。
+///    少删只退回旧行为（多绕一圈）；多删会少飞一个真实航点 —— 两侧代价不对称，故 fail-open。
+///
+/// @param wps 航点数组（快照端点原样；每项含 `id/lat/lon/altitude/command`）
+/// @param startWaypointId 航线起点航点 id（`route.start_waypoint_id`，可空列）
+/// @return 去掉首项后的**新数组**；未命中时**原样返回入参**（不复制、不改写）
+function dropRouteStartWaypoint(wps, startWaypointId) {
+    if (!wps || !wps.length) return wps || []
+    if (typeof startWaypointId !== "number" || !isFinite(startWaypointId) || startWaypointId <= 0) {
+        return wps
+    }
+    var first = wps[0]
+    // 与 `_endWaypointIndex` 同口径：`id` 必须是 number 且严格相等（字符串 `"5"` 不算 5）。
+    if (!first || typeof first.id !== "number" || first.id !== startWaypointId) return wps
+    return wps.slice(1)
+}
+
 /// 把航点端点的航点转成待下发的 mission 描述数组。
 /// （QGC 侧来源是快照端点 `GET /api/snapshot/routes/:id/waypoints`，2026-10-31 起；
 ///   响应形状与实时端点 `GET /routes/:id/waypoints` 相同。）
@@ -2830,7 +2869,7 @@ function assembledAltitude(groundMSL, agl) {
     return groundMSL + agl
 }
 
-/// NRRSM（2026-09-30）：取航线的六个起降相关高度原始量 + 三个终点航点量，
+/// NRRSM（2026-09-30）：取航线的六个起降相关高度原始量 + 三个终点航点量 + 一个起点航点量，
 /// 并合成两个 D6 生效值。
 /// ‼️ **别在本注释里找键数**（"共 N 键"这类计数会被同文件任何一次增删静默腐化，
 ///    且会被读成**穷举**）：**键集以本函数 `return` 的字面量为准** ——
@@ -2848,7 +2887,8 @@ function assembledAltitude(groundMSL, agl) {
 ///    所以闸**必须**把 `0` 也判为不可用：用值域判据 `!(x > 0)`，**不能**写成 `isNaN(x)`
 ///    或 `x === null`（那会把 `0` 放行）。另注 `0` 是 falsy，`!x` 会再混一次。
 function routeAltitudeBounds(route) {
-    // ‼️ 键**分三类**（2026-10-01 A1/B7）：六个高度原始量 + 三个终点航点量 + 两个合成量。
+    // ‼️ 键**分四类**（2026-10-01 A1/B7；2026-11-28 加起点航点量）：
+    //    六个高度原始量 + 三个终点航点量 + 一个起点航点量 + 两个合成量。
     //    **键集以本函数末尾 `return` 的字面量为准**；下面这份清单若与 `return` 不符，
     //    **以 `return` 为准**（"共 N 键"这类计数会被下一次增删静默腐化，别按它核）。
     //    六个高度原始量（来源就是 `GET /api/snapshot/routes/<id>` 的同名响应键），**值单位各不相同、别混用**：
@@ -2866,6 +2906,11 @@ function routeAltitudeBounds(route) {
     //         ⇒ 它们经 `pick` 后是**数字 0**、不是 `null`；在 `appendLandingWaypoint` 的
     //         **追加分支**里由 `isValidWaypoint`（任一轴为 0 即无效）拦下 ⇒ 整条作废（fail-closed）。
     //         （「末项已是终点」那一档**不读**这两键 —— 见 `appendLandingWaypoint` 与裁定 B。）
+    //    一个起点航点量（2026-11-28 用户裁定「起点=home ⇒ 站点航点不入航线」）：
+    //      · `startWaypointId`   ← `route.start_waypoint_id`              航线起点航点 id（**只认 number > 0**）
+    //      ‼️ 模型里是 `json:"start_waypoint_id,omitempty"`（可空列）⇒ **键可能整体缺失**；
+    //         `pick(undefined)` 回 `null` ⇒ 调用方落成 `NaN` ⇒ `dropRouteStartWaypoint`
+    //         不删任何点（fail-open 是**有意**的：少删只会退回旧行为，多删会少飞一个真实航点）。
     //    两个合成量（D6 硬下限的生效值，各取两侧大者）：
     //      · `takeoffAGL = max(takeoffAltAGL, takeoffClearAGL)`
     //      · `landingAGL = max(landingAltAGL, landingClearAGL)`
@@ -2906,6 +2951,8 @@ function routeAltitudeBounds(route) {
     var endWaypointId    = pick(r.end_waypoint_id)
     var endLat           = pick(r.end_waypoint_lat)
     var endLon           = pick(r.end_waypoint_lon)
+    // 起点航点量（2026-11-28）：可空列 + `omitempty` ⇒ 键缺失 ⇒ `pick` 回 `null`。
+    var startWaypointId  = pick(r.start_waypoint_id)
     return {
         takeoffAltAGL: takeoffAltAGL,
         takeoffClearAGL: takeoffClearAGL,
@@ -2916,6 +2963,7 @@ function routeAltitudeBounds(route) {
         endWaypointId: endWaypointId,
         endLat: endLat,
         endLon: endLon,
+        startWaypointId: startWaypointId,
         takeoffAGL: nrrsmEffectiveAGL(takeoffAltAGL, takeoffClearAGL),
         landingAGL: nrrsmEffectiveAGL(landingAltAGL, landingClearAGL)
     }
