@@ -11,6 +11,8 @@ target_sources(${CMAKE_PROJECT_NAME}
         LinkConfigurationTest.h
         LinkManagerTest.cc
         LinkManagerTest.h
+        LinkRxStatsTest.cc
+        LinkRxStatsTest.h
         LogReplayLinkControllerTest.cc
         LogReplayLinkControllerTest.h
         MAVLinkCryptoFrameTest.cc
@@ -28,6 +30,7 @@ add_subdirectory(Bluetooth)
 add_qgc_test(FlightEventLoggerTest LABELS Unit Comms)
 add_qgc_test(LinkConfigurationTest LABELS Unit Comms RESOURCE_LOCK Settings TempFiles)
 add_qgc_test(LinkManagerTest LABELS Integration Comms SERIAL)
+add_qgc_test(LinkRxStatsTest LABELS Unit Comms)
 add_qgc_test(LogReplayLinkControllerTest LABELS Unit Comms)
 add_qgc_test(MAVLinkCryptoFrameTest LABELS Integration Comms)
 add_qgc_test(MAVLinkV1TrafficTest LABELS Integration Comms)

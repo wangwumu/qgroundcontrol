@@ -8,10 +8,12 @@
 
 #include "Crypto/DeviceID.h"   // MAVLinkCrypto::DeviceID 是 typedef，无法前置声明
 #include "LinkInterface.h"
+#include "LinkRxStats.h"
 #include "MAVLinkEnums.h"
 #include "MAVLinkMessageType.h"
 
 class QFile;
+class QTimer;
 
 namespace MAVLinkCrypto {
 struct HeartbeatExt;
@@ -77,6 +79,11 @@ public slots:
 private slots:
     void _vehicleCountChanged();
 
+    /// 每 10 秒把 `_rxStats` 的窗口摘要写一行进飞行事件日志（见 LinkRxStats 头注）。
+    /// 这是「下行断流」类问题的第一判据：数据报为 0 ⇒ 断在网络侧；有数据报而解密成功为 0
+    /// ⇒ 断在防重放/密钥/设备闸；都有而心跳年龄仍在涨 ⇒ 断在心跳这一路本身。
+    void _logRxStats();
+
 private:
     void _logData(LinkInterface* link, const mavlink_message_t& message,
                   MAVLinkCrypto::DeviceID deviceID = MAVLinkCrypto::kInvalidDeviceID);
@@ -113,6 +120,10 @@ private:
     bool _checkTelemetrySavePath();
 
     QFile* _tempLogFile = nullptr;
+
+    /// 加密链路收帧统计（10 秒窗口，由 `_rxStatsTimer` 定时落盘）。
+    LinkRxStats _rxStats;
+    QTimer* _rxStatsTimer = nullptr;
 
     bool _logSuspendError = false;
     bool _logSuspendReplay = false;

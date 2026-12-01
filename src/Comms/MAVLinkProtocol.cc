@@ -36,7 +36,23 @@ Q_APPLICATION_STATIC(MAVLinkProtocol, _mavlinkProtocolInstance);
 
 MAVLinkProtocol::MAVLinkProtocol(QObject* parent) : QObject(parent), _tempLogFile(new QFile(this))
 {
+    // 收帧统计定时落盘（2026-11-24）：10 秒一行，进飞行事件日志。
+    // 摘要本身在没收到过任何数据报时返回空串 ⇒ 不连链路时不会刷屏。
+    _rxStatsTimer = new QTimer(this);
+    _rxStatsTimer->setInterval(10000);
+    _rxStatsTimer->setTimerType(Qt::CoarseTimer);
+    (void)connect(_rxStatsTimer, &QTimer::timeout, this, &MAVLinkProtocol::_logRxStats);
+    _rxStatsTimer->start();
+
     qCDebug(MAVLinkProtocolLog) << this;
+}
+
+void MAVLinkProtocol::_logRxStats()
+{
+    const QString line = _rxStats.summary();
+    if (!line.isEmpty()) {
+        FlightEventLogger::instance()->logLinkEvent(line);
+    }
 }
 
 MAVLinkProtocol::~MAVLinkProtocol()
@@ -85,6 +101,10 @@ void MAVLinkProtocol::logSentBytes(const LinkInterface* link, const QByteArray& 
 {
     Q_UNUSED(link);
 
+    // 收帧统计：上行数据报计数（对本问题它回答「QGC 自己这一侧还活着吗」——
+    // 云端 `downlink diag` 的 qgcAge 与这里互为佐证）。
+    _rxStats.noteUplinkFrame();
+
     if (_logSuspendError || _logSuspendReplay || !_tempLogFile->isOpen()) {
         return;
     }
@@ -107,6 +127,12 @@ void MAVLinkProtocol::logSentBytes(const LinkInterface* link, const QByteArray& 
 
 void MAVLinkProtocol::receiveBytes(LinkInterface* link, const QByteArray& data)
 {
+    // 收帧统计（2026-11-24）：一次调用 = 一个数据报（UDPLink 每读一个 datagram 发一次
+    // bytesReceived）。放在 linkPtr 判空之前——「链路已释放但字节到了」同样是链路层证据。
+    // 链路配置在拆除期可能已置空，取名字要防一手。
+    const SharedLinkConfigurationPtr linkConfig = link ? link->linkConfiguration() : nullptr;
+    _rxStats.noteDatagram(linkConfig ? linkConfig->name() : QString(), data.size());
+
     const SharedLinkInterfacePtr linkPtr = LinkManager::instance()->sharedLinkInterfacePointerForLink(link);
     if (!linkPtr) {
         qCDebug(MAVLinkProtocolLog) << "receiveBytes: link gone!" << data.size() << "bytes arrived too late";
@@ -316,6 +342,8 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
                                              uint8_t channel, const QByteArray& encFrame)
 {
     MAVLinkCrypto::CryptoController* const crypto = MAVLinkCrypto::CryptoController::instance();
+    // 收帧统计：一条完整加密帧进入处理链（之后的每个 return 分支都记一次结果）。
+    _rxStats.noteEncryptedFrame();
     const uint8_t* const encData = reinterpret_cast<const uint8_t*>(encFrame.constData());
     const int encLen = encFrame.size();
 
@@ -328,6 +356,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
     //    防重放判定 / 取密钥 / 解密全部让位于本闸。未授权帧直接丢弃，不留设备状态。
     if (!crypto->isDeviceAuthorized(deviceID)) {
         qCDebug(MAVLinkProtocolLog) << "unauthorized device frame dropped" << deviceID << "msgid" << msgid;
+        _rxStats.noteOutcome(LinkRxStats::Outcome::Unauthorized);
         return;
     }
 
@@ -347,6 +376,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
         FlightEventLogger::instance()->logDeviceState(
             static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("畸形短帧"),
             QStringLiteral("msgid=%1 长度=%2").arg(msgid).arg(payloadBlockLen));
+        _rxStats.noteOutcome(LinkRxStats::Outcome::MalformedFrame);
         return; // 畸形帧
     }
 
@@ -378,6 +408,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
         FlightEventLogger::instance()->logDeviceState(
             static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("防重放拒绝"),
             QStringLiteral("msgid=%1 counter=%2").arg(msgid).arg(counter));
+        _rxStats.noteOutcome(LinkRxStats::Outcome::ReplayRejected);
         return;
     }
 
@@ -391,6 +422,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
         FlightEventLogger::instance()->logDeviceState(
             static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("无密钥"),
             QStringLiteral("msgid=%1").arg(msgid));
+        _rxStats.noteOutcome(LinkRxStats::Outcome::NoKey);
         return; // 未登记设备
     }
 
@@ -404,6 +436,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
         FlightEventLogger::instance()->logDeviceState(
             static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("未知msgid"),
             QStringLiteral("msgid=%1").arg(msgid));
+        _rxStats.noteOutcome(LinkRxStats::Outcome::UnknownMessage);
         return; // 未知 msgid，无法验证 CRC
     }
     const uint8_t crcExtra = entry->crc_extra;
@@ -422,6 +455,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
         FlightEventLogger::instance()->logDeviceState(
             static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("解密失败"),
             QStringLiteral("msgid=%1").arg(msgid));
+        _rxStats.noteOutcome(LinkRxStats::Outcome::DecryptFailed);
         return; // 解密失败 / tag 校验失败 / 密钥绑定失败
     }
 
@@ -453,6 +487,7 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
             FlightEventLogger::instance()->logDeviceState(
                 static_cast<quint32>(deviceID), QStringLiteral("解密"), QStringLiteral("防重放拒绝"),
                 QStringLiteral("msgid=%1 counter=%2（心跳，无可用的新鲜 GPS UTC）").arg(msgid).arg(counter));
+            _rxStats.noteOutcome(LinkRxStats::Outcome::ReplayRejected);
             return;
         }
         // ‼️ 这里**不**调 `resetReplay`：下面的 `commitIncoming` 已经把下行水位压到本帧
@@ -481,8 +516,11 @@ void MAVLinkProtocol::_processEncryptedFrame(LinkInterface* link, const SharedLi
     // ‼️ 必须放在下面自动建链**之前**：非引入方（降落站/监控员）靠这条记录证明「链路是
     //    别人建好的」才获准 beginLinking（引入权闸的通行证，见 `CryptoController::beginLinking`）。
     // 空 payload 退化帧不承载心跳信息，不计（判据与下面的退化帧分支同形，先在此处跳过）。
+    _rxStats.noteOutcome(LinkRxStats::Outcome::DecryptOk);
     if (msgid == MAVLINK_MSG_ID_HEARTBEAT && plainFrame[1] != 0) {
         crypto->noteDownlinkHeartbeat(deviceID);
+        // 与状态栏红绿灯同源的那条心跳：摘要里的「下行心跳距今」就是它的年龄。
+        _rxStats.noteDownlinkHeartbeat();
     }
 
     // 自动建链（加密心跳也触发，不依赖明文待命心跳）：
@@ -539,6 +577,12 @@ void MAVLinkProtocol::_feedStandardFrame(LinkInterface* link, const SharedLinkIn
         mavlink_status_t status{};
         const uint8_t framing = mavlink_parse_char(channel, bytes[i], &message, &status);
         if (framing != MAVLINK_FRAMING_OK) {
+            // 这里是**逐字节**喂解析器：一帧 121 字节里有 120 个字节返回 INCOMPLETE，
+            // 那是正常中间状态，不是失败。只把 CRC/签名不符算作解析失败——否则计数
+            // 恒等于字节数，2026-11-24 首轮实测就是每窗口 5000+ 的假告警。
+            if (framing == MAVLINK_FRAMING_BAD_CRC || framing == MAVLINK_FRAMING_BAD_SIGNATURE) {
+                _rxStats.noteParseError();
+            }
             continue;
         }
 
