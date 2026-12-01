@@ -16,6 +16,7 @@ private slots:
 
     // 渲染：命令 / 应答
     void _commandLongRendersCommandName_test();
+    void _commandLongRendersParams_test();
     void _commandAckRendersResultInChinese_test();
     void _commandAckDeniedIsNotSilent_test();
 

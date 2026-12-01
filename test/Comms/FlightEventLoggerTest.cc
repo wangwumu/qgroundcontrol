@@ -102,6 +102,23 @@ void FlightEventLoggerTest::_commandLongRendersCommandName_test()
     QVERIFY2(rendered.contains(QStringLiteral("目标 1:1")), qPrintable(rendered));
 }
 
+void FlightEventLoggerTest::_commandLongRendersParams_test()
+{
+    // 停泊走 246：param1=2 关自驾仪、param2=2 关载计算机、param6=0 安全联锁。
+    // 这三个数字必须留在日志里 —— 只记命令号无法区分「整机断电」与别的 246 变体。
+    // 2026-11-28 精简：param3/4/5/7 不再记（测试结束收回），格式为 `p1=2 p2=2 p6=0 conf=N`。
+    mavlink_message_t msg{};
+    (void) mavlink_msg_command_long_pack(255, 190, &msg, 1, 1,
+                                         MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, 0,
+                                         2.f, 2.f, 0.f, 0.f, 0.f, 0.f, 0.f);
+
+    const QString rendered = FlightEventLogger::renderFrame(msg);
+
+    QVERIFY2(rendered.contains(QStringLiteral("PREFLIGHT_REBOOT_SHUTDOWN(246)")), qPrintable(rendered));
+    QVERIFY2(rendered.contains(QStringLiteral("p1=2 p2=2 p6=0")), qPrintable(rendered));
+    QVERIFY2(rendered.contains(QStringLiteral("conf=")), qPrintable(rendered));
+}
+
 void FlightEventLoggerTest::_commandAckRendersResultInChinese_test()
 {
     mavlink_message_t msg{};

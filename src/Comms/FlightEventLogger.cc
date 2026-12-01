@@ -95,6 +95,7 @@ static QString _commandName(uint16_t command)
     case MAV_CMD_DO_PAUSE_CONTINUE:              return QStringLiteral("DO_PAUSE_CONTINUE");
     case MAV_CMD_PREFLIGHT_CALIBRATION:          return QStringLiteral("PREFLIGHT_CALIBRATION");
     case MAV_CMD_MISSION_START:                  return QStringLiteral("MISSION_START");
+    case MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN:      return QStringLiteral("PREFLIGHT_REBOOT_SHUTDOWN");
     case MAV_CMD_COMPONENT_ARM_DISARM:           return QStringLiteral("COMPONENT_ARM_DISARM");
     case MAV_CMD_GET_HOME_POSITION:              return QStringLiteral("GET_HOME_POSITION");
     case MAV_CMD_SET_MESSAGE_INTERVAL:           return QStringLiteral("SET_MESSAGE_INTERVAL");
@@ -193,10 +194,19 @@ QString FlightEventLogger::renderFrame(const mavlink_message_t& message)
 {
     switch (message.msgid) {
     case MAVLINK_MSG_ID_COMMAND_LONG:
-        return QStringLiteral("%1 目标 %2:%3")
+        // 只记**区分停泊变体**所需的三个参数（2026-11-28 精简）：246 靠 param1=2 关自驾仪、
+        // param2=2 关载计算机、param6=0 安全联锁。原先七参全记是 11-27 测试停泊时加的，
+        // 每个 COMMAND_LONG 都拖一长串 0，已按测试结束收回。
+        // ‼️ 要查别的命令的参数（如 176 的 param2、22 的 param7），按需再加 —— 别一次全放回来。
+        // conf 是 MAVLink 重发计数（首发 0，本仓上游代码首发算成 255），不参与判据，仅供对帧。
+        return QStringLiteral("%1 目标 %2:%3 p1=%4 p2=%5 p6=%6 conf=%7")
             .arg(_commandWithNumber(mavlink_msg_command_long_get_command(&message)))
             .arg(mavlink_msg_command_long_get_target_system(&message))
-            .arg(mavlink_msg_command_long_get_target_component(&message));
+            .arg(mavlink_msg_command_long_get_target_component(&message))
+            .arg(QString::number(mavlink_msg_command_long_get_param1(&message)))
+            .arg(QString::number(mavlink_msg_command_long_get_param2(&message)))
+            .arg(QString::number(mavlink_msg_command_long_get_param6(&message)))
+            .arg(mavlink_msg_command_long_get_confirmation(&message));
 
     case MAVLINK_MSG_ID_COMMAND_INT:
         return QStringLiteral("%1 目标 %2:%3 坐标系 %4")
