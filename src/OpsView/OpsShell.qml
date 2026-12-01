@@ -2986,7 +2986,7 @@ Item {
             // **档位切换**时换引用，同一档内值变化不重建代理。
             readonly property var _itemsAll: [
                 ["alt", qsTr("高度")], ["speed", qsTr("水平速度")], ["airspeed", qsTr("空速")],
-                ["climb", qsTr("爬升")], ["battery", qsTr("电量")], ["heading", qsTr("航向")],
+                ["climb", qsTr("爬升")], ["thrust", qsTr("推力")], ["heading", qsTr("航向")],
                 ["status", qsTr("状态")]]
             function _withoutKey(items, key) {
                 var out = []
@@ -3097,9 +3097,15 @@ Item {
         case "airspeed": return _fmtFact(v.airSpeed, 1, "m/s")            // VFR_HUD.airspeed（EXT airspeed）
         case "climb":    return _fmtFact(v.climbRate, 1, "m/s")           // VFR_HUD.climb（−vz）
         case "heading":  return _fmtFact(v.heading, 0, "°")               // ATTITUDE.yaw
-        case "battery":
-            if (!v.batteries || v.batteries.count === 0) return "—"
-            return _fmtFact(v.batteries.get(0).percentRemaining, 0, "%")  // BATTERY_STATUS.battery_remaining
+        case "thrust": {
+            // 推力指令：`VFR_HUD.throttle` ← 加密心跳 EXT 保留区 v1 的 `reserved[1]`（%）。
+            // ‼️ 不走 `_fmtFact`：未知哨兵 -1 经 `throttlePct`（uint16 Fact）折成 4294967295，
+            //    直接 toFixed 会渲染出 "4294967295 %"，看起来跟有数据无异；0–100 之外一律 "—"。
+            if (!v.throttlePct) return "—"
+            var thr = v.throttlePct.rawValue
+            if (typeof thr !== "number" || isNaN(thr) || thr < 0 || thr > 100) return "—"
+            return thr.toFixed(0) + " %"
+        }
         default: return "—"
         }
     }

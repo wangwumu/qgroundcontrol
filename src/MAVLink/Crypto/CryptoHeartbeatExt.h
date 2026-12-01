@@ -12,6 +12,8 @@
 ///
 /// 兼容：60822.0 = 37B，60824.0 追加到 55B，60825.0 追加到 84B。解析按长度分段累计
 /// （≥37 / ≥55 / ≥63 / ≥72 / ≥84），旧帧缺的段保持默认，不越界读取。
+/// 84B 内部的保留区自 **v1**（reserved[0]==1）起携带推力指令百分比，帧长不变 ⇒
+/// 长度判据识别不出它，只有 reserved[0] 能；0（旧 PX4）时推力按「未知」处理。
 ///
 /// 明文待命心跳（payload=9B，无 EXT）不适用本模块。
 
@@ -87,7 +89,12 @@ struct HeartbeatExt
     uint8_t vibZ = 0;             // 振动等级 0-7（z = 加速度计高频）
     uint8_t vibClip = 0;          // bit0=X bit1=Y bit2=Z
     bool vibValid = false;        // 振动等级有效
-    uint8_t reserved[12] = {};    // 保留区原样（reserved[0] = 版本号）
+    /// 保留区原样 12B（offset 72–83）。reserved[0] = 保留区版本号（0 = 未启用）。
+    /// v1（reserved[0] == 1）：reserved[1] = 推力指令百分比（0–100，255 = 未知）。
+    /// ⚠️ 不得「reserved[0] != 0 就按新协议解析」——只有识别出的版本号才有定义，其余忽略。
+    uint8_t reserved[12] = {};
+    /// 推力指令百分比（保留区 v1 的 reserved[1]；255 = 未知）。
+    uint8_t thrustPct = 255;
 
     /// 是否存在 60824.0 扩展段（offset 37-54）。parse 时 len >= kExt60824Size(55) 才置 true；
     /// 37B 兼容帧（旧 PX4）为 false，此时 timeBootMs/vtolState/landed/failsafe 的 0 是
@@ -115,6 +122,9 @@ struct HeartbeatExt
     bool hasCurrent() const { return current != kInvalidInt16; }
     /// 温度有效。
     bool hasTemperature() const { return temperature != kInvalidInt16; }
+    /// 推力指令有效（保留区版本 **恰为 v1**，且 reserved[1] 不是 255 哨兵）。
+    /// ‼️ `== 1` 不是 `>= 1`：未识别版本的布局未知，不得按 v1 解释（见 parse 的注释）。
+    bool hasThrust() const { return hasReserved && reserved[0] == 1 && thrustPct != 255; }
 };
 
 /// 从 EXT 起始字节解析小端结构。len >= kExtBaseSize(37) 才解析（37B 兼容），

@@ -149,7 +149,7 @@ QByteArray makeExtBytes(int32_t lat, int32_t lon, int32_t alt, int16_t vx, int16
                         uint8_t fail = 0,
                         uint64_t gpsUtcUs = 0, uint32_t health = 0x7FFFFFFFu, uint8_t load = 255,
                         uint8_t gnssErrors = 0, uint8_t gnssStates = 0,
-                        uint8_t vibXy = 0, uint8_t vibZFlags = 0, uint8_t resv0 = 0)
+                        uint8_t vibXy = 0, uint8_t vibZFlags = 0, uint8_t resv0 = 0, uint8_t resv1 = 0)
 {
     QByteArray b(HeartbeatExt::kExtSize, 0);
     const auto putI32 = [&b](int off, int32_t v) {
@@ -211,7 +211,8 @@ QByteArray makeExtBytes(int32_t lat, int32_t lon, int32_t alt, int16_t vx, int16
     b[69] = static_cast<char>(gnssStates);
     b[70] = static_cast<char>(vibXy);
     b[71] = static_cast<char>(vibZFlags);
-    b[72] = static_cast<char>(resv0);
+    b[72] = static_cast<char>(resv0);   // 保留区版本号（0 = 未启用）
+    b[73] = static_cast<char>(resv1);   // 保留区 v1：推力指令（%）
     return b;
 }
 
@@ -252,15 +253,26 @@ QByteArray makeExtFrame(int32_t lat, int32_t lon, int32_t alt, int16_t vx, int16
                         uint8_t fail = 0,
                         uint64_t gpsUtcUs = 0, uint32_t health = 0x7FFFFFFFu, uint8_t load = 255,
                         uint8_t gnssErrors = 0, uint8_t gnssStates = 0,
-                        uint8_t vibXy = 0, uint8_t vibZFlags = 0, uint8_t resv0 = 0)
+                        uint8_t vibXy = 0, uint8_t vibZFlags = 0, uint8_t resv0 = 0, uint8_t resv1 = 0)
 {
     const QByteArray hbPayload = makeHeartbeatFrame(0x0C, 0x0D).mid(10, 9); // 标准 HEARTBEAT payload
     // 9B HEARTBEAT + 84B EXT = 93
     const QByteArray payload = hbPayload
         + makeExtBytes(lat, lon, alt, vx, vy, vz, fix, sat, volt, rem, nav, arm,
                        bootMs, relAlt, airspeed, airsrc, vtol, land, curr, temp, fail,
-                       gpsUtcUs, health, load, gnssErrors, gnssStates, vibXy, vibZFlags, resv0);
+                       gpsUtcUs, health, load, gnssErrors, gnssStates, vibXy, vibZFlags, resv0, resv1);
     return makeHeartbeatExtFrameFromPayload(payload);
+}
+
+/// 84B EXT 帧：基段取「位置/电池全有效」，60824/60825 段用默认，**保留区**版本号与推力由参数给。
+/// 保留区 v1 用例与「版本号未识别」用例只差这两个实参。
+QByteArray makeThrustExtFrame(uint8_t resv0, uint8_t resv1)
+{
+    return makeExtFrame(312345678, 1214567890, 50000, 100, 200, -50, 3, 12, 11100, 85, 6, 1,
+                        0, HeartbeatExt::kInvalidInt32, HeartbeatExt::kInvalidInt16,
+                        HeartbeatExt::kAirspeedSourceDisabled, 0, 0,
+                        HeartbeatExt::kInvalidInt16, HeartbeatExt::kInvalidInt16, 0,
+                        0, 0x7FFFFFFFu, 255, 0, 0, 0, 0, resv0, resv1);
 }
 
 /// 对给定加密心跳标准帧做 encrypt→decrypt，返回解密后的标准帧与解析出的 EXT。
@@ -1559,6 +1571,29 @@ void CryptoTest::_testHeartbeatExt()
     QCOMPARE(ext.vibClip, static_cast<uint8_t>(0b110)); // Y + Z（线上 clip_y=1, clip_z=1）
     QVERIFY(ext.vibValid);
     QCOMPARE(ext.reserved[0], static_cast<uint8_t>(0xAB));
+    // 保留区版本号 0xAB 不是已知版本 ⇒ 推力按「未知」，不得采信 reserved[1]（本例为 0）
+    QVERIFY(!ext.hasThrust());
+    QCOMPARE(ext.thrustPct, static_cast<uint8_t>(255));
+
+    // 保留区 v1：reserved[0]=1、reserved[1]=35 ⇒ 推力 35%
+    const QByteArray thrustFrame = makeThrustExtFrame(1, 35);
+    HeartbeatExt thrustExt;
+    QVERIFY(parseHeartbeatExtFromFrame(0, reinterpret_cast<const uint8_t*>(thrustFrame.constData()),
+                                       thrustFrame.size(), &thrustExt));
+    QCOMPARE(thrustExt.reserved[0], static_cast<uint8_t>(1));
+    QCOMPARE(thrustExt.reserved[1], static_cast<uint8_t>(35));
+    QCOMPARE(thrustExt.thrustPct, static_cast<uint8_t>(35));
+    QVERIFY(thrustExt.hasThrust());
+
+    // 版本号未识别（resv0=0）相同位置的字节即使非 0 也不采信——长度（84B）区分不出新老，
+    // 只有 reserved[0] 能；这正是「不得因 reserved[0] != 0 就按新协议解析」的反面用例。
+    const QByteArray unversionedFrame = makeThrustExtFrame(0, 35);
+    HeartbeatExt unversioned;
+    QVERIFY(parseHeartbeatExtFromFrame(0, reinterpret_cast<const uint8_t*>(unversionedFrame.constData()),
+                                       unversionedFrame.size(), &unversioned));
+    QCOMPARE(unversioned.reserved[1], static_cast<uint8_t>(35)); // 原样保留
+    QCOMPARE(unversioned.thrustPct, static_cast<uint8_t>(255));
+    QVERIFY(!unversioned.hasThrust());
 
     // --- 哨兵：无效位置/速度/电池须被识别（不得当作 0 坐标 / 0V 真实数据） ---
     const QByteArray sentinelFrame = makeExtFrame(HeartbeatExt::kInvalidInt32, HeartbeatExt::kInvalidInt32,
@@ -1867,6 +1902,29 @@ void CryptoTest::_testHeartbeatExtInjection()
     QVERIFY(qAbs(vfr.climb - 0.5f) < 0.001f);                            // -(-50 cm/s) → +0.5 m/s
     QVERIFY(qAbs(vfr.alt - 50.0f) < 0.001f);                             // 50000 mm → 50 m（MSL）
     QCOMPARE(vfr.heading, static_cast<int16_t>(17));                     // yaw 0.3 rad → 17.19° → 17
+    // 保留区未启用（本帧 reserved[0]=0xAB 不是已知版本）⇒ throttle 保留 **UINT16_MAX 哨兵**，
+    // 不得折成 0：「未知」不是「推力 0」。`_handleVfrHud` 把它折成 int16 -1 → uint16 Fact
+    // 4294967295 → OpsShell 按「0–100 之外」显示成 "—"。
+    QCOMPARE(vfr.throttle, static_cast<uint16_t>(UINT16_MAX));
+
+    // 保留区 v1（reserved[0]=1、reserved[1]=35）⇒ VFR_HUD.throttle=35 → `Vehicle.throttlePct`
+    // → OpsView/RomView 状态栏「推力」。
+    const ExtRoundTrip thrustV1 = roundTripExt(makeThrustExtFrame(1, 35), key, deviceID, counter + 100);
+    QVERIFY(!thrustV1.decFrame.isEmpty());
+    QVERIFY(thrustV1.ext.hasThrust());
+    const QList<mavlink_message_t> thrustMsgs = buildHeartbeatExtTelemetry(
+        reinterpret_cast<const uint8_t*>(thrustV1.decFrame.constData()), thrustV1.ext);
+    bool sawVfr = false;
+    for (const mavlink_message_t& m : thrustMsgs) {
+        if (m.msgid != MAVLINK_MSG_ID_VFR_HUD) {
+            continue;
+        }
+        mavlink_vfr_hud_t hv{};
+        mavlink_msg_vfr_hud_decode(&m, &hv);
+        QCOMPARE(hv.throttle, static_cast<uint16_t>(35));
+        sawVfr = true;
+    }
+    QVERIFY2(sawVfr, "VFR_HUD 恒打包，缺了说明注入链断了");
 
     // EXTENDED_SYS_STATE：一条消息同时驱动 `Vehicle::flying`/`landing`（landed_state）与
     // `vtolInFwdFlight`（vtol_state==MAV_VTOL_STATE_FW），是 VTOL 转换完成的报文判据。

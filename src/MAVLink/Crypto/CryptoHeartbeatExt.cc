@@ -113,10 +113,16 @@ bool parseHeartbeatExt(const uint8_t* extBytes, int extLen, HeartbeatExt* out)
         }
         e.vibValid = (vibZFlags & 0x10) != 0;
     }
-    // 保留区（offset 72-83）
+    // 保留区（offset 72-83）：reserved[0] = 保留区版本号（0 = 未启用）。
+    // 只解析**识别出的**版本：v1（==1）→ reserved[1] = 推力指令百分比（255 = 未知）。
+    // ‼️ 判据是 `== 1` 而不是 `>= 1`：未知版本（如 0xAB）的布局无从得知，按新协议解析
+    //    只会把该位置的字节（可能是别的字段/垃圾）读成推力。
     if (extLen >= HeartbeatExt::kExtSize) {
         e.hasReserved = true;
         std::memcpy(e.reserved, extBytes + 72, sizeof(e.reserved));
+        if (e.reserved[0] == 1) {
+            e.thrustPct = e.reserved[1];
+        }
     }
     *out = e;
     return true;
@@ -225,10 +231,15 @@ QList<mavlink_message_t> buildHeartbeatExtTelemetry(const uint8_t* plainFrame, c
         msgs.append(msg);
     }
 
-    // VFR_HUD：`groundSpeed` / `airSpeed` / `climbRate` 三个 Fact 的**唯一**来源
-    // （`VehicleFactGroup::_handleVfrHud`）。恒打包——该消息无 NaN/哨兵语义，QGC handler
-    // 也把无效值折成 0，故哨兵分量按 0 计。注意航向不在该 handler 里：`heading` 由上面的
-    // ATTITUDE.yaw 经 `_handleAttitudeWorker` 写入，此处填的 heading 仅供其它消费者使用。
+    // VFR_HUD：`groundSpeed` / `airSpeed` / `climbRate` / `throttlePct` 四个 Fact 的
+    // **唯一**来源（`VehicleFactGroup::_handleVfrHud`）。恒打包——该消息无 NaN/哨兵语义，
+    // QGC handler 也把无效值折成 0，故哨兵分量按 0 计。注意航向不在该 handler 里：
+    // `heading` 由上面的 ATTITUDE.yaw 经 `_handleAttitudeWorker` 写入，此处填的 heading
+    // 仅供其它消费者使用。
+    // ‼️ throttle 例外，**保留哨兵**（线上 UINT16_MAX）：EXT 没有它时是「未知」而不是
+    //    「推力 0」，折成 0 会让状态栏在启动窗口显示一个假 0 %（未知不是零）。
+    //    该字段在 MAVLink 里是 uint16 ⇒ 线上没有 -1；`_handleVfrHud` 收下后折成 int16
+    //    -1，再落进 uint16 Fact 成为 4294967295，OpsShell 按 `> 100` 显示 "—"。
     {
         const int16_t kBad16 = HeartbeatExt::kInvalidInt16;
         const double vx       = (ext.vx != kBad16)       ? ext.vx / 100.0       : 0.0; // cm/s → m/s
@@ -246,7 +257,10 @@ QList<mavlink_message_t> buildHeartbeatExtTelemetry(const uint8_t* plainFrame, c
             static_cast<float>(airspeed),                       // airspeed (m/s, TAS)
             static_cast<float>(std::sqrt(vx * vx + vy * vy)),   // groundspeed (m/s)：由 NED 水平分量合成
             static_cast<int16_t>(qRound(hdgDeg)),               // heading (deg)
-            0,                                                  // throttle (%)：EXT 无油门量
+            // throttle (%)：保留区 v1 的推力指令；未知 = UINT16_MAX
+            // （MAVLink `VFR_HUD.throttle` 是 **uint16**，线上没有 -1；`_handleVfrHud`
+            //   再把它折成 int16 -1 → uint16 Fact 4294967295 → OpsShell 按 `> 100` 显示 "—"）
+            ext.hasThrust() ? static_cast<uint16_t>(ext.thrustPct) : UINT16_MAX,
             ext.hasAltitude() ? static_cast<float>(ext.alt / 1000.0) : 0.0f, // alt (m, MSL)
             static_cast<float>(-vz));                           // climb (m/s)：NED 的 vz 向下为正，取负
         msgs.append(msg);
