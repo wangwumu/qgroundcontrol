@@ -12,6 +12,8 @@ target_sources(${CMAKE_PROJECT_NAME}
         ${CMAKE_CURRENT_SOURCE_DIR}/TopLevelViewsTest.h
         ${CMAKE_CURRENT_SOURCE_DIR}/OpsRouteSyncUITest.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/OpsRouteSyncUITest.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/DeviceStatusBarUITest.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/DeviceStatusBarUITest.h
         ${CMAKE_CURRENT_SOURCE_DIR}/PX4VehicleConfigUITest.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/PX4VehicleConfigUITest.h
         ${CMAKE_CURRENT_SOURCE_DIR}/APMVehicleConfigUITest.cc
@@ -44,9 +46,9 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_
 
 add_qgc_test(TopLevelViewsTest LABELS Integration NoSanitizer TIMEOUT 120)
 add_qgc_test(OpsRouteSyncUITest LABELS Integration NoSanitizer TIMEOUT 300)
+add_qgc_test(DeviceStatusBarUITest LABELS Integration NoSanitizer TIMEOUT 120)
 add_qgc_test(PX4VehicleConfigUITest LABELS Integration NoSanitizer TIMEOUT 180)
 add_qgc_test(APMVehicleConfigUITest LABELS Integration NoSanitizer TIMEOUT 360)
-add_qgc_test(DeviceStatusBarUITest LABELS Integration NoSanitizer TIMEOUT 120)
 add_qgc_test(ToolbarIndicatorUITest LABELS Integration NoSanitizer TIMEOUT 180)
 add_qgc_test(PlanViewUITest LABELS Integration NoSanitizer TIMEOUT 120)
 add_qgc_test(PlanViewLayerUITest LABELS Integration NoSanitizer TIMEOUT 120)

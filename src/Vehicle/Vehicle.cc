@@ -1,5 +1,6 @@
 #include "Vehicle.h"
 #include "Actuators.h"
+#include "DeviceStatusManager.h"
 #include "BatteryFactGroupListModel.h"
 #include "EscStatusFactGroupListModel.h"
 #include "RadioStatusFactGroup.h"
@@ -21,6 +22,7 @@
 #include "VehicleVibrationFactGroup.h"
 #include "VehicleWindFactGroup.h"
 #include "VehicleSupports.h"
+#include "Extensions/VTOLSafetyMessages.h"
 #include "ADSBVehicleManager.h"
 #include "AudioOutput.h"
 #include "AutoPilotPlugin.h"
@@ -308,6 +310,9 @@ void Vehicle::_commonInit(LinkInterface* link)
 
     // Remote ID manager might want to acces parameters so make sure to create it after
     _remoteIDManager = new RemoteIDManager(this);
+
+    // 设备状态（80010/80012）：只缓存与查询调度；报文在 _processMavlinkMessage 的 switch 里分发。
+    _deviceStatusManager = new DeviceStatusManager(this);
 
     // Flight modes can differ based on advanced mode
     connect(QGCCorePlugin::instance(), &QGCCorePlugin::showAdvancedUIChanged, this, &Vehicle::flightModesChanged);
@@ -616,6 +621,12 @@ void Vehicle::_processMavlinkMessage(LinkInterface* link, mavlink_message_t mess
     this->handleMessage(this, message);
 
     switch (message.msgid) {
+    case MAVLINK_MSG_ID_DEVICE_NOTIFY:
+        _deviceStatusManager->handleNotify(message);
+        break;
+    case MAVLINK_MSG_ID_DEVICE_QUERY_RESP:
+        _deviceStatusManager->handleQueryResponse(message);
+        break;
     case MAVLINK_MSG_ID_HOME_POSITION:
         _handleHomePosition(message);
         break;

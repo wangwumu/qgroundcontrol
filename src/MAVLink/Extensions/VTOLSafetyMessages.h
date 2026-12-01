@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file VTOLSafetyMessages.h
-/// @brief Custom MAVLink messages (msg_id 80000-80003) for VTOL flight safety management.
+/// @brief Custom MAVLink messages (msg_id 80000-80012) for VTOL flight safety management.
 ///
 /// These messages are defined in docs/mavlink_extension_protocol.md and are
 /// transparent to PX4 (silently dropped). As task frames they are **encrypted**
@@ -973,19 +973,138 @@ static inline uint8_t mavlink_msg_emergency_landing_cmd_get_reason(const mavlink
     { return _MAV_RETURN_uint8_t(msg, 32); }
 
 // ============================================================================
+// 80010-80012: mavlink_devices v1（设备状态通知/查询，见 61129.0/mavlink_devices/03）
+// ============================================================================
+//
+// 三条消息的 MAVLink payload 都是**不透明字节数组**（uint8[227] / uint8[8]）：
+// 内部布局由协议文档固定，不走 MAVLink 字段序列化。QGC 侧只做长度与偏移解析，
+// 见 `DeviceStatusManager`。
+//
+// ‼️ 与 80000-80003 不同，80010/80012 是**下行**：QGC 必须能解密并把帧喂回标准
+//    解析器，因此它们的 CRC 表项由 `tools/generators/patch_mavlink_custom_messages.py`
+//    写进 CPM 生成的方言（`MAVLINK_MESSAGE_CRCS`）。没有表项时
+//    `MAVLinkProtocol::_processEncryptedFrame` 会在解密前按 "unknown msgid" 丢弃。
+//
+// CRC_EXTRA 取自 PX4 方言 `vtol_safety.xml`（pymavlink 生成，与 PX4 端逐字节一致）。
+
+#define MAVLINK_MSG_ID_DEVICE_NOTIFY     80010
+#define MAVLINK_MSG_ID_DEVICE_QUERY_REQ  80011
+#define MAVLINK_MSG_ID_DEVICE_QUERY_RESP 80012
+
+#define MAVLINK_MSG_ID_DEVICE_NOTIFY_CRC     34
+#define MAVLINK_MSG_ID_DEVICE_QUERY_REQ_CRC  77
+#define MAVLINK_MSG_ID_DEVICE_QUERY_RESP_CRC 188
+
+#define MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN      227U
+#define MAVLINK_MSG_ID_DEVICE_QUERY_REQ_LEN   8U
+#define MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN  227U
+
+#define MAVLINK_MSG_ID_80010_LEN 227U
+#define MAVLINK_MSG_ID_80011_LEN 8U
+#define MAVLINK_MSG_ID_80012_LEN 227U
+
+MAVPACKED(
+typedef struct __mavlink_device_notify_t {
+    uint8_t payload[227];       ///< 不透明 payload；layout 见 03 §3.2（SUMMARY = 23 B）
+}) mavlink_device_notify_t;
+
+MAVPACKED(
+typedef struct __mavlink_device_query_req_t {
+    uint8_t payload[8];         ///< 不透明 payload；layout 见 03 §4.1
+}) mavlink_device_query_req_t;
+
+MAVPACKED(
+typedef struct __mavlink_device_query_resp_t {
+    uint8_t payload[227];       ///< 不透明 payload；layout 见 03 §5.1（15 B 头 + 定长记录）
+}) mavlink_device_query_resp_t;
+
+/// @brief 打包 80010 DEVICE_NOTIFY（QGC 只在下行，本函数供测试/回放构造帧）。
+static inline uint16_t mavlink_msg_device_notify_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg, const uint8_t* payload)
+{
+    memcpy(_MAV_PAYLOAD_NON_CONST(msg), payload, MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN);
+    msg->msgid = MAVLINK_MSG_ID_DEVICE_NOTIFY;
+    return mavlink_finalize_message(msg, system_id, component_id,
+                                    MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN,
+                                    MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN,
+                                    MAVLINK_MSG_ID_DEVICE_NOTIFY_CRC);
+}
+
+/// @brief 打包 80011 DEVICE_QUERY_REQ（QGC → PX4，走加密上行咽喉）。
+/// 上行发送必须用 `_pack_chan(link->mavlinkChannel(), …)`：seq 取自打包信道自己的计数器，
+/// 用 COMM_0 会与同链路的其他上行帧形成两条交错计数流（见 §2.14 与 DeviceStatusManager）。
+static inline uint16_t mavlink_msg_device_query_req_pack_chan(
+    uint8_t chan, uint8_t system_id, uint8_t component_id, mavlink_message_t* msg, const uint8_t* payload)
+{
+    memcpy(_MAV_PAYLOAD_NON_CONST(msg), payload, MAVLINK_MSG_ID_DEVICE_QUERY_REQ_LEN);
+    msg->msgid = MAVLINK_MSG_ID_DEVICE_QUERY_REQ;
+    return mavlink_finalize_message_chan(msg, system_id, component_id, chan,
+                                         MAVLINK_MSG_ID_DEVICE_QUERY_REQ_LEN,
+                                         MAVLINK_MSG_ID_DEVICE_QUERY_REQ_LEN,
+                                         MAVLINK_MSG_ID_DEVICE_QUERY_REQ_CRC);
+}
+
+static inline uint16_t mavlink_msg_device_query_req_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg, const uint8_t* payload)
+{
+    return mavlink_msg_device_query_req_pack_chan(MAVLINK_COMM_0, system_id, component_id, msg, payload);
+}
+
+/// @brief 打包 80012 DEVICE_QUERY_RESP（测试/回放构造帧用）。
+static inline uint16_t mavlink_msg_device_query_resp_pack(
+    uint8_t system_id, uint8_t component_id, mavlink_message_t* msg, const uint8_t* payload)
+{
+    memcpy(_MAV_PAYLOAD_NON_CONST(msg), payload, MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN);
+    msg->msgid = MAVLINK_MSG_ID_DEVICE_QUERY_RESP;
+    return mavlink_finalize_message(msg, system_id, component_id,
+                                    MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN,
+                                    MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN,
+                                    MAVLINK_MSG_ID_DEVICE_QUERY_RESP_CRC);
+}
+
+/// @brief 解出 80010 的 227 B 不透明 payload。
+///
+/// 线上帧的尾部 0 字节会被 MAVLink V2 裁剪 ⇒ `msg->len` 可能远小于 227。
+/// 标准解析器已把 payload 缓冲补零到表项的 max_len（227），这里仍按 `msg->len`
+/// 只拷贝实际收到的字节、其余置 0，避免在未经过标准解析器（如单测直接构造）时
+/// 越界读出调用方未初始化的缓冲。
+static inline void mavlink_msg_device_notify_decode(
+    const mavlink_message_t* msg, mavlink_device_notify_t* device_notify)
+{
+    const uint8_t n = (msg->len < MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN)
+                          ? msg->len : static_cast<uint8_t>(MAVLINK_MSG_ID_DEVICE_NOTIFY_LEN);
+    memset(device_notify, 0, sizeof(*device_notify));
+    memcpy(device_notify->payload, _MAV_PAYLOAD(msg), n);
+}
+
+/// @brief 解出 80012 的不透明 payload（其余同上）。
+static inline void mavlink_msg_device_query_resp_decode(
+    const mavlink_message_t* msg, mavlink_device_query_resp_t* device_query_resp)
+{
+    const uint8_t n = (msg->len < MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN)
+                          ? msg->len : static_cast<uint8_t>(MAVLINK_MSG_ID_DEVICE_QUERY_RESP_LEN);
+    memset(device_query_resp, 0, sizeof(*device_query_resp));
+    memcpy(device_query_resp->payload, _MAV_PAYLOAD(msg), n);
+}
+
+// ============================================================================
 // CRC_EXTRA 查询助手
 // ============================================================================
 
-/// @brief 返回 80000-80003、80005、80009 自定义消息的 CRC_EXTRA。
+/// @brief 返回 VTOL 自定义消息的 CRC_EXTRA。
 ///
-/// 这些消息独立于 mavlink 生成层，未注册进 `MAVLINK_MESSAGE_CRCS` 表，
-/// 因此 `mavlink_get_crc_extra()` 对它们返回 0。加密链路（`encryptFrame`）
-/// 需要正确的 crc_extra 计算加密帧 CRC，否则接收端 CRC 校验失败。
+/// 80000-80009 独立于 mavlink 生成层，未注册进 `MAVLINK_MESSAGE_CRCS` 表，
+/// 因此 `mavlink_get_crc_extra()` 对它们返回 0。加密链路（`encryptFrame` /
+/// `decryptFrame`）需要正确的 crc_extra，否则帧 CRC 与对端不一致。
 /// 80005 是明文帧，其 CRC 由标准序列化（`mavlink_finalize_message`）计算。
+///
+/// 80010-80012 另经 `tools/generators/patch_mavlink_custom_messages.py` 写进了生成
+/// 方言的 CRC 表（下行帧要过标准解析器）；本函数对它们仍返回同一组值，作为
+/// 补丁未生效时的显式兜底 —— 两处值必须一致（PX4 `vtol_safety.xml`）。
 ///
 /// @param msgid     MAVLink 消息 ID
 /// @param out_crc   输出 CRC_EXTRA（命中时写入）
-/// @return true=命中 80000-80003/80005；false=非 VTOL 消息（调用方回退 mavlink_get_crc_extra）
+/// @return true=命中 VTOL 扩展消息；false=非 VTOL 消息（调用方回退 mavlink_get_crc_extra）
 static inline bool mavlink_msg_vtol_crc_extra(uint32_t msgid, uint8_t* out_crc)
 {
     switch (msgid) {
@@ -995,6 +1114,9 @@ static inline bool mavlink_msg_vtol_crc_extra(uint32_t msgid, uint8_t* out_crc)
         case MAVLINK_MSG_ID_VIDEO_CTRL:        *out_crc = MAVLINK_MSG_ID_VIDEO_CTRL_CRC;        return true;
         case MAVLINK_MSG_ID_QGC_REGISTRATION:  *out_crc = MAVLINK_MSG_ID_QGC_REGISTRATION_CRC;  return true;
         case MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD: *out_crc = MAVLINK_MSG_ID_EMERGENCY_LANDING_CMD_CRC; return true;
+        case MAVLINK_MSG_ID_DEVICE_NOTIFY:     *out_crc = MAVLINK_MSG_ID_DEVICE_NOTIFY_CRC;     return true;
+        case MAVLINK_MSG_ID_DEVICE_QUERY_REQ:  *out_crc = MAVLINK_MSG_ID_DEVICE_QUERY_REQ_CRC;  return true;
+        case MAVLINK_MSG_ID_DEVICE_QUERY_RESP: *out_crc = MAVLINK_MSG_ID_DEVICE_QUERY_RESP_CRC; return true;
         default: return false;
     }
 }

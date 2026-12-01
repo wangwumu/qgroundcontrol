@@ -13,6 +13,8 @@ qt_add_qml_module(OpsViewModule
     RESOURCE_PREFIX /qml
     QML_FILES
         AlertListPanel.qml
+        DeviceStatusBar.qml
+        DeviceStatusPage.qml
         OpsDialog.qml
         OpsDialogButton.qml
         OpsWarnIcon.qml

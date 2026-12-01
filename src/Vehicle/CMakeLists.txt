@@ -7,6 +7,8 @@ target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         Autotune.cpp
         Autotune.h
+        DeviceStatusManager.cc
+        DeviceStatusManager.h
         FTPController.cc
         FTPController.h
         FTPManager.cc
@@ -44,6 +46,13 @@ target_sources(${CMAKE_PROJECT_NAME}
         VehicleSupports.cc
         VehicleSupports.h
         VehicleTypes.h
+)
+
+# 设备静态目录（01 §5.4 的 device_catalog.json）：名称/分组/H-C 类别/位序的唯一来源。
+# 由 dc 工具生成后拷入本仓；DeviceStatusManager 从 :/json/Vehicle/device_catalog.json 读取。
+qt_add_resources(${CMAKE_PROJECT_NAME} json_vehicle_device_catalog
+    PREFIX "/json/Vehicle"
+    FILES device_catalog.json
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

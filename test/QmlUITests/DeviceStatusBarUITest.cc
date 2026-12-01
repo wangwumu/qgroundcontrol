@@ -1,0 +1,283 @@
+#include "DeviceStatusBarUITest.h"
+
+#include <QtCore/QFile>
+#include <QtCore/QList>
+#include <QtCore/QMetaObject>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
+#include <QtCore/QVariantMap>
+#include <QtGui/QColor>
+#include <QtQml/QQmlApplicationEngine>
+#include <QtQml/QQmlComponent>
+#include <QtQuick/QQuickItem>
+#include <QtQuick/QQuickWindow>
+#include <QtTest/QTest>
+
+UT_REGISTER_TEST(DeviceStatusBarUITest, TestLabel::Integration)
+
+// `DeviceStatusBar.qml` 与 `OpsDialog.qml` 同属 OpsViewModule（RESOURCE_PREFIX `/qml` +
+// URI `QGroundControl.OpsView`）。单独实例化时，同目录的 `OpsDialog` / `OpsDialogButton`
+// 由相对路径解析，和 OpsRouteSyncUITest 的加载方式一致。
+static const char* kDeviceStatusBarUrl = "qrc:/qml/QGroundControl/OpsView/DeviceStatusBar.qml";
+
+namespace {
+
+/// 一行界面数据的**最小形状**：只填 `DeviceStatusBar` / 结果框实际读的键。
+QVariantMap deviceRow(int code, const QString& key, const QString& name, int statusCode, const QString& statusText,
+                      const QString& statusLevel, const QVariantList& records = {})
+{
+    QVariantMap row;
+    row[QStringLiteral("code")] = code;
+    row[QStringLiteral("key")] = key;
+    row[QStringLiteral("name")] = name;
+    row[QStringLiteral("statusCode")] = statusCode;
+    row[QStringLiteral("statusText")] = statusText;
+    row[QStringLiteral("statusLevel")] = statusLevel;
+    row[QStringLiteral("queryState")] = QStringLiteral("idle");
+    row[QStringLiteral("queryError")] = QString();
+    row[QStringLiteral("recordCount")] = records.size();
+    row[QStringLiteral("records")] = records;
+    return row;
+}
+
+QVariantMap recordRow(int instance, int statusCode, const QString& statusText, const QString& statusLevel, uint tsMs)
+{
+    QVariantMap r;
+    r[QStringLiteral("instance")] = instance;
+    r[QStringLiteral("statusCode")] = statusCode;
+    r[QStringLiteral("statusText")] = statusText;
+    r[QStringLiteral("statusLevel")] = statusLevel;
+    r[QStringLiteral("valueInvalid")] = false;
+    r[QStringLiteral("timestampValid")] = true;
+    r[QStringLiteral("timestampMs")] = tsMs;
+    return r;
+}
+
+/// 调 QML 侧无参/单参函数（`_colorFor` / `_requestQuery`）：QML 函数的形参在元对象里是
+/// `QVariant`，直接按名字 invoke 即可，不必把被测逻辑再抄一份到 C++。
+QVariant callQml(QObject* obj, const char* fn, const QVariant& arg = QVariant())
+{
+    QVariant ret;
+    const bool ok = QMetaObject::invokeMethod(obj, fn, Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, arg));
+    return ok ? ret : QVariant();
+}
+
+}  // namespace
+
+void DeviceStatusBarUITest::_testBlocksAndColors()
+{
+    startUI();
+    if (QTest::currentTestFailed())
+        return;
+
+    DeviceStatusBarFakeManager manager;
+    // 四档状态码各取一个：OK(111) / CRITICAL(101) / WARN(011) / FAIL(001)。
+    manager.setDevices({
+        deviceRow(1, QStringLiteral("gyro"), QStringLiteral("陀螺仪"), 7, QStringLiteral("正常"), QStringLiteral("ok")),
+        deviceRow(6, QStringLiteral("battery"), QStringLiteral("电池"), 5, QStringLiteral("严重"),
+                  QStringLiteral("warn")),
+        deviceRow(10, QStringLiteral("airspeed"), QStringLiteral("空速"), 3, QStringLiteral("告警"),
+                  QStringLiteral("warn")),
+        deviceRow(100, QStringLiteral("comm_link"), QStringLiteral("通信链路"), 1, QStringLiteral("故障"),
+                  QStringLiteral("bad")),
+    });
+
+    QQmlComponent component(_engine, QUrl(QString::fromLatin1(kDeviceStatusBarUrl)));
+    QVERIFY2(!component.isError(),
+             qPrintable(
+                 QStringLiteral("加载 %1 失败：%2").arg(QLatin1String(kDeviceStatusBarUrl), component.errorString())));
+
+    QScopedPointer<QObject> bar(component.create());
+    QVERIFY2(bar, qPrintable(QStringLiteral("实例化失败：%1").arg(component.errorString())));
+
+    QQuickItem* barItem = qobject_cast<QQuickItem*>(bar.data());
+    QVERIFY(barItem);
+    // 挂进真实窗口：结果框是 `Popup`，没有窗口时 `open()` 会被 Qt 拒绝（本用例不验弹框，
+    // 但点击路径会走到那里）。宽度由用例给定，均分的分母才是确定的。
+    barItem->setParentItem(_window->contentItem());
+    barItem->setWidth(288);
+
+    bar->setProperty("manager", QVariant::fromValue(static_cast<QObject*>(&manager)));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_count").toInt(), 4, TestTimeout::shortDuration());
+
+    // ---- 均分宽度：每块 = 条宽 / 类别数 ----
+    const qreal blockWidth = 288.0 / 4.0;
+    const QList<int> codes = {1, 6, 10, 100};
+    QList<QColor> colors;
+    for (int i = 0; i < codes.size(); ++i) {
+        QQuickItem* block = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (block = qobject_cast<QQuickItem*>(callQml(bar.data(), "_blockAt", i).value<QObject*>())) != nullptr,
+            TestTimeout::shortDuration());
+        QCOMPARE(block->width(), blockWidth);
+        // 委托挂的确实是第 i 行（防止「拿对了宽度、读错了行」）。
+        QCOMPARE(block->property("_row").toMap().value(QStringLiteral("code")).toInt(), codes.at(i));
+        colors.append(block->property("_fillColor").value<QColor>());
+    }
+
+    // ---- 四档颜色互不相同，且等于 `_colorFor(statusCode)` ----
+    for (int i = 0; i < codes.size(); ++i) {
+        for (int j = i + 1; j < codes.size(); ++j) {
+            QVERIFY2(colors.at(i) != colors.at(j), qPrintable(QStringLiteral("code %1 与 %2 颜色相同：%3")
+                                                                  .arg(codes.at(i))
+                                                                  .arg(codes.at(j))
+                                                                  .arg(colors.at(i).name())));
+        }
+    }
+    const int statusByIndex[] = {7, 5, 3, 1};
+    for (int i = 0; i < codes.size(); ++i) {
+        const QVariant expected = callQml(bar.data(), "_colorFor", statusByIndex[i]);
+        QVERIFY2(expected.isValid(), "QML 函数 _colorFor 不可调用");
+        QCOMPARE(colors.at(i), expected.value<QColor>());
+    }
+
+    // ‼️ 上面那轮只是「块色 == 被测函数」，函数本身写错（例如 case 1/2 对调）照样绿。
+    //    用户定义的是 **111 绿 / 101 蓝 / 011 黄 / 001 红**，所以必须与调色板里那四个
+    //    已有色逐一比对（这四个色就是 `QGCPalette` 的 colorGreen/Blue/Yellow/Red）。
+    QQmlComponent paletteComponent(_engine);
+    paletteComponent.setData(QByteArrayLiteral("import QGroundControl\nQGCPalette { }"),
+                             QUrl(QStringLiteral("qrc:/test/QGCPaletteProbe.qml")));
+    QVERIFY2(!paletteComponent.isError(), qPrintable(paletteComponent.errorString()));
+    QScopedPointer<QObject> palette(paletteComponent.create());
+    QVERIFY(palette);
+    const QList<QString> paletteColorNames = {
+        QStringLiteral("colorGreen"),   // status 7 = 111
+        QStringLiteral("colorBlue"),    // status 5 = 101
+        QStringLiteral("colorYellow"),  // status 3 = 011
+        QStringLiteral("colorRed"),     // status 1 = 001
+    };
+    for (int i = 0; i < codes.size(); ++i) {
+        const QByteArray name = paletteColorNames.at(i).toLatin1();
+        QVERIFY2(colors.at(i) == palette->property(name.constData()).value<QColor>(),
+                 qPrintable(QStringLiteral("status %1（code %2）颜色 %3 不是调色板的 %4")
+                                .arg(statusByIndex[i])
+                                .arg(codes.at(i))
+                                .arg(colors.at(i).name(), paletteColorNames.at(i))));
+    }
+
+    // ---- 图标：文件名由 `<编号>-<key>.svg` 拼出，资源确实在 qrc 里 ----
+    const QList<QString> expectedIcons = {
+        QStringLiteral("/res/device_icons/001-gyro.svg"),
+        QStringLiteral("/res/device_icons/006-battery.svg"),
+        QStringLiteral("/res/device_icons/010-airspeed.svg"),
+        QStringLiteral("/res/device_icons/100-comm_link.svg"),
+    };
+    for (int i = 0; i < codes.size(); ++i) {
+        QQuickItem* block = qobject_cast<QQuickItem*>(callQml(bar.data(), "_blockAt", i).value<QObject*>());
+        QVERIFY(block);
+        QCOMPARE(block->property("_iconSource").toString(), expectedIcons.at(i));
+        // 「路径拼对了」不等于「图存在」：少一张时 Image 只会静默空白。
+        QVERIFY2(QFile::exists(QStringLiteral(":") + expectedIcons.at(i)),
+                 qPrintable(QStringLiteral("资源缺图：%1").arg(expectedIcons.at(i))));
+    }
+
+    bar.reset();
+}
+
+void DeviceStatusBarUITest::_testClickWaitsForClassQueryFinished()
+{
+    startUI();
+    if (QTest::currentTestFailed())
+        return;
+
+    const QVariantList records = {
+        recordRow(0, 7, QStringLiteral("正常"), QStringLiteral("ok"), 1234),
+        recordRow(1, 5, QStringLiteral("严重"), QStringLiteral("warn"), 5678),
+    };
+    const QVariantMap batteryRow = deviceRow(6, QStringLiteral("battery"), QStringLiteral("电池"), 5,
+                                             QStringLiteral("严重"), QStringLiteral("warn"), records);
+
+    DeviceStatusBarFakeManager manager;
+    manager.setDevices({batteryRow, deviceRow(1, QStringLiteral("gyro"), QStringLiteral("陀螺仪"), 7,
+                                              QStringLiteral("正常"), QStringLiteral("ok"))});
+
+    QQmlComponent component(_engine, QUrl(QString::fromLatin1(kDeviceStatusBarUrl)));
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<QObject> bar(component.create());
+    QVERIFY(bar);
+    QQuickItem* barItem = qobject_cast<QQuickItem*>(bar.data());
+    QVERIFY(barItem);
+    barItem->setParentItem(_window->contentItem());
+    barItem->setWidth(288);
+    bar->setProperty("manager", QVariant::fromValue(static_cast<QObject*>(&manager)));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_count").toInt(), 2, TestTimeout::shortDuration());
+
+    // ---- 点击 = 对**该类别**发起查询，并记下等待中的类别 ----
+    // `emit` 与 QML 的槽是同步的：下面每一步断言都紧跟在触发之后，没有等待窗口。
+    callQml(bar.data(), "_requestQuery", batteryRow);
+    QCOMPARE(manager.queriedCodes, QList<int>({6}));
+    QCOMPARE(bar->property("_pendingCode").toInt(), 6);
+    QVERIFY(!bar->property("_dialogOpen").toBool());
+
+    // ---- 别的类别的完成信号不得弹框（自动兜底查询每秒都在发）----
+    manager.finishQuery(1, true);
+    QCOMPARE(bar->property("_pendingCode").toInt(), 6);
+    QVERIFY(!bar->property("_dialogOpen").toBool());
+
+    // ---- 目标类别完成（多页拼完才发）⇒ 弹框，标题取中文名 ----
+    manager.finishQuery(6, true);
+    QCOMPARE(bar->property("_pendingCode").toInt(), -1);
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_dlgTitle").toString(), QStringLiteral("电池"),
+                              TestTimeout::shortDuration());
+    QVERIFY(bar->property("_dlgOk").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(bar->property("_dialogOpen").toBool(), TestTimeout::shortDuration());
+
+    // 结果框里逐条显示的记录，来自该类别最新的 `records`
+    const QVariantMap shown = bar->property("_dlgRow").toMap();
+    QCOMPARE(shown.value(QStringLiteral("records")).toList().size(), 2);
+
+    bar.reset();
+}
+
+void DeviceStatusBarUITest::_testOpsShellLoads()
+{
+    startUI();
+    if (QTest::currentTestFailed())
+        return;
+
+    // 只验「骨架能加载」：`OpsShell.qml` 是 OpsView / RomView 的公共根，右侧边栏、
+    // 设备状态条、仪表块三者的锚点关系都在它里面。加载期任何一处绑定错（如
+    // 「DeviceStatusBar is not a type」「Cannot assign to non-existent property」）
+    // 都会让整个视图打不开 —— 这一格就是为了在无语料的情况下也能发现那种错。
+    // 单独实例化骨架时**没有视图侧的上下文**（`_selectedTask` 之外还有 FlyView 的
+    // `guidedController`、工具条按钮的 `buttonText` 等），这些绑定会连锁抛
+    // `TypeError: … of undefined` —— 那是"少了宿主"的必然噪声，不是骨架本身坏了。
+    // ⇒ 只吞**引用 undefined 的 TypeError**，且只在本格；类型不存在的加载错误
+    // （`X is not a type` / `Cannot assign to non-existent property`）仍会让本格变红。
+    ignoreLogMessage(
+        "default", QtWarningMsg,
+        QRegularExpression(QStringLiteral("TypeError: (Value is undefined and could not be converted to an object"
+                                          "|Cannot read property .* of undefined)")));
+
+    static const char* kOpsShellUrl = "qrc:/qml/QGroundControl/OpsView/OpsShell.qml";
+    QQmlComponent component(_engine, QUrl(QString::fromLatin1(kOpsShellUrl)));
+    QVERIFY2(!component.isError(),
+             qPrintable(QStringLiteral("加载 %1 失败：%2").arg(QLatin1String(kOpsShellUrl), component.errorString())));
+
+    QScopedPointer<QObject> shell(component.create());
+    QVERIFY2(shell, qPrintable(QStringLiteral("实例化失败：%1").arg(component.errorString())));
+
+    // ---- 几何判据（用户 2026-12-01：「按照右边栏的宽度调整，两端都对齐右边栏的两边」）----
+    // 骨架必须真的参与布局才会解锚点 ⇒ 挂进窗口并给一个确定尺寸。
+    QQuickItem* shellItem = qobject_cast<QQuickItem*>(shell.data());
+    QVERIFY(shellItem);
+    shellItem->setParentItem(_window->contentItem());
+    shellItem->setWidth(900);
+    shellItem->setHeight(600);
+
+    QQuickItem* bar = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((bar = shellItem->findChild<QQuickItem*>(QStringLiteral("deviceStatusBar"))) != nullptr,
+                             TestTimeout::shortDuration());
+
+    // 右栏右缘贴窗口右缘、宽 = 骨架的 `rightPanelWidth` ⇒
+    //   条的 x（映射到骨架坐标）= 900 − 右栏宽，条宽 = 右栏宽。
+    // 只判「宽 == 某个常量」挡不住"又缩回仪表宽度"：这里比的正是右栏自己的宽度。
+    const qreal panelWidth = shell->property("rightPanelWidth").toReal();
+    QVERIFY2(panelWidth > 0, "rightPanelWidth 未求出");
+    QTRY_COMPARE_WITH_TIMEOUT(bar->mapToItem(shellItem, QPointF(0, 0)).x(), 900.0 - panelWidth,
+                              TestTimeout::shortDuration());
+    QTRY_COMPARE_WITH_TIMEOUT(bar->width(), panelWidth, TestTimeout::shortDuration());
+    // 底边与右栏底（=窗口底）齐平
+    QTRY_COMPARE_WITH_TIMEOUT(bar->mapToItem(shellItem, QPointF(0, bar->height())).y(), 600.0,
+                              TestTimeout::shortDuration());
+}

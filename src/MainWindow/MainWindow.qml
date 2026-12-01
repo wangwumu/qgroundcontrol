@@ -233,6 +233,12 @@ ApplicationWindow {
         toolDrawer.visible      = true
     }
 
+    /// 设备状态页（mavlink_devices v1：80010/80012）。数据源是活动载具的
+    /// `Vehicle.deviceStatus`；页面本身只读，查询由页面按钮或管理端调度触发。
+    function showDeviceStatusPage() {
+        showTool(qsTr("设备状态"), "qrc:/qml/QGroundControl/OpsView/DeviceStatusPage.qml", "/qmlimages/Gears.svg")
+    }
+
     function showAnalyzeTool() {
         showTool(qsTr("Analyze Tools"), "qrc:/qml/QGroundControl/AnalyzeView/AnalyzeView.qml", "/qmlimages/Analyze.svg")
     }

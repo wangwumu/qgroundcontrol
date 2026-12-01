@@ -57,6 +57,7 @@ class Autotune;
 class ComponentInformationManager;
 class MAVLinkEventManager;
 class FirmwarePlugin;
+class DeviceStatusManager;
 class FTPManager;
 class GeoFenceManager;
 class ImageProtocolManager;
@@ -93,6 +94,7 @@ class Vehicle : public VehicleFactGroup, public VehicleTypes
     Q_MOC_INCLUDE("Actuators.h")
     Q_MOC_INCLUDE("AutoPilotPlugin.h")
     Q_MOC_INCLUDE("Autotune.h")
+    Q_MOC_INCLUDE("DeviceStatusManager.h")
     Q_MOC_INCLUDE("GimbalController.h")
     Q_MOC_INCLUDE("LinkInterface.h")
     Q_MOC_INCLUDE("MAVLinkLogManager.h")
@@ -249,6 +251,8 @@ public:
     Q_PROPERTY(VehicleObjectAvoidance*  objectAvoidance     READ objectAvoidance    CONSTANT)
     Q_PROPERTY(Autotune*                autotune            READ autotune           CONSTANT)
     Q_PROPERTY(RemoteIDManager*         remoteIDManager     READ remoteIDManager    CONSTANT)
+    /// 设备状态（80010/80012，mavlink_devices v1）：位图、分页记录与查询入口。
+    Q_PROPERTY(DeviceStatusManager*     deviceStatus        READ deviceStatus       CONSTANT)
 
     // FactGroup object model properties
 
@@ -622,6 +626,7 @@ public:
     VehicleObjectAvoidance*         objectAvoidance     () { return _objectAvoidance; }
     Autotune*                       autotune            () const { return _autotune; }
     RemoteIDManager*                remoteIDManager     () { return _remoteIDManager; }
+    DeviceStatusManager*            deviceStatus        () { return _deviceStatusManager; }
 
     static void showCommandAckError(const mavlink_command_ack_t& ack);
 
@@ -1239,6 +1244,7 @@ public:
     InitialConnectStateMachine*     _initialConnectStateMachine = nullptr;
     Actuators*                      _actuators                  = nullptr;
     RemoteIDManager*                _remoteIDManager            = nullptr;
+    DeviceStatusManager*            _deviceStatusManager        = nullptr;
     StandardModes*                  _standardModes              = nullptr;
 
     // All terrain query workflows (doSetHome, ROI, altAboveTerrain) live in the coordinator.

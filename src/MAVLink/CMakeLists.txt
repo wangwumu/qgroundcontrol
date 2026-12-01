@@ -63,6 +63,23 @@ add_custom_target(
 )
 add_dependencies(${CMAKE_PROJECT_NAME} patch_mavlink_parser)
 
+# Register the mavlink_devices v1 messages (80010-80012) in the generated CRC table.
+# QGC does not regenerate the dialect from PX4's vtol_safety.xml; the messages live in
+# src/MAVLink/Extensions/VTOLSafetyMessages.h, but without table entries the decrypt
+# path drops them as "unknown msgid" and the standard parser cannot verify their CRC.
+# Applied as a post-generation patch (same approach as the parser patch above) so QGC
+# stays pinned to the upstream mavlink commit. Idempotent.
+set(MAVLINK_CUSTOM_MSGS_PATCH "${CMAKE_SOURCE_DIR}/tools/generators/patch_mavlink_custom_messages.py")
+add_custom_target(
+    patch_mavlink_custom_messages
+    COMMAND Python3::Interpreter "${MAVLINK_CUSTOM_MSGS_PATCH}"
+            "${mavlink_BINARY_DIR}/include/mavlink/${QGC_MAVLINK_DIALECT}/${QGC_MAVLINK_DIALECT}.h"
+    DEPENDS mavlink "${MAVLINK_CUSTOM_MSGS_PATCH}"
+    COMMENT "Patching MAVLink dialect (mavlink_devices 80010-80012 CRC entries)"
+    VERBATIM
+)
+add_dependencies(${CMAKE_PROJECT_NAME} patch_mavlink_custom_messages)
+
 # Generate lightweight MAVLinkEnums.h (enum typedefs only, no message pack/unpack code)
 # plus MAVLinkEnumsQml.{h,cc} exposing every enum via Q_NAMESPACE/Q_ENUM_NS for QML.
 set(MAVLINK_ENUMS_H "${CMAKE_BINARY_DIR}/MAVLinkEnums.h")

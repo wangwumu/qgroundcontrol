@@ -20,5 +20,34 @@
         <file alias="TrashDelete.svg">resources/TrashDelete.svg</file>
         <file alias="XDelete.svg">resources/XDelete.svg</file>
         <file alias="qgroundcontrol.ico">resources/icons/qgroundcontrol.ico</file>
+        <file alias="device_icons/001-gyro.svg">resources/device_icons/001-gyro.svg</file>
+        <file alias="device_icons/002-accel.svg">resources/device_icons/002-accel.svg</file>
+        <file alias="device_icons/003-mag.svg">resources/device_icons/003-mag.svg</file>
+        <file alias="device_icons/004-baro.svg">resources/device_icons/004-baro.svg</file>
+        <file alias="device_icons/005-gps.svg">resources/device_icons/005-gps.svg</file>
+        <file alias="device_icons/006-battery.svg">resources/device_icons/006-battery.svg</file>
+        <file alias="device_icons/007-rc.svg">resources/device_icons/007-rc.svg</file>
+        <file alias="device_icons/008-esc_motor.svg">resources/device_icons/008-esc_motor.svg</file>
+        <file alias="device_icons/009-servo.svg">resources/device_icons/009-servo.svg</file>
+        <file alias="device_icons/010-airspeed.svg">resources/device_icons/010-airspeed.svg</file>
+        <file alias="device_icons/011-distance.svg">resources/device_icons/011-distance.svg</file>
+        <file alias="device_icons/012-optical_flow.svg">resources/device_icons/012-optical_flow.svg</file>
+        <file alias="device_icons/013-vision.svg">resources/device_icons/013-vision.svg</file>
+        <file alias="device_icons/014-parachute.svg">resources/device_icons/014-parachute.svg</file>
+        <file alias="device_icons/100-comm_link.svg">resources/device_icons/100-comm_link.svg</file>
+        <file alias="device_icons/101-gimbal.svg">resources/device_icons/101-gimbal.svg</file>
+        <file alias="device_icons/102-camera.svg">resources/device_icons/102-camera.svg</file>
+        <file alias="device_icons/103-payload.svg">resources/device_icons/103-payload.svg</file>
+        <file alias="device_icons/104-storage.svg">resources/device_icons/104-storage.svg</file>
+        <file alias="device_icons/105-landing_gear.svg">resources/device_icons/105-landing_gear.svg</file>
+        <file alias="device_icons/106-companion.svg">resources/device_icons/106-companion.svg</file>
+        <file alias="device_icons/107-odid.svg">resources/device_icons/107-odid.svg</file>
+        <file alias="device_icons/108-adsb.svg">resources/device_icons/108-adsb.svg</file>
+        <file alias="device_icons/109-fuel_tank.svg">resources/device_icons/109-fuel_tank.svg</file>
+        <file alias="device_icons/110-ice.svg">resources/device_icons/110-ice.svg</file>
+        <file alias="device_icons/111-hygrometer.svg">resources/device_icons/111-hygrometer.svg</file>
+        <file alias="device_icons/200-gripper.svg">resources/device_icons/200-gripper.svg</file>
+        <file alias="device_icons/201-winch.svg">resources/device_icons/201-winch.svg</file>
+        <file alias="device_icons/202-illuminator.svg">resources/device_icons/202-illuminator.svg</file>
     </qresource>
 </RCC>

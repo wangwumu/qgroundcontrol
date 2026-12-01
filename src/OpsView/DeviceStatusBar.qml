@@ -1,0 +1,291 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+import QGroundControl
+import QGroundControl.Controls
+
+import "OpsCommon.js" as OpsCommon
+
+/*!
+    \qmltype DeviceStatusBar
+    \brief 设备状态条（OpsView / RomView 右栏，飞行仪表下方一行等宽色块）。
+
+    用户 2026-11-30 要求：按 80010 SUMMARY 里**已装备**的类别数（`bit0=1`，即
+    `DeviceStatusManager.devices` 的行数，`000` 已由管理端过滤）**均分**整条宽度，
+    每类一块。条的宽度**由父项锚点给出**——OpsShell 里是右栏通栏、左右两边贴右栏
+    两条边（2026-12-01 用户订正）；本组件只管把 `width` 均分，不自己定宽。
+    块底色取该 3-bit 状态码的 **bit1-bit2**：
+
+        `11` → 绿（`OK` = `111`）
+        `10` → 蓝（`CRITICAL` = `101`）
+        `01` → 黄（`WARN` = `011`）
+        `00` → 红（`FAIL` = `001`）
+
+    ‼️ 这里**不**用 `statusLevel`：它把 `3`(WARN) 与 `5`(CRITICAL) 都归 `warn`
+    （见 `DeviceStatusManager::statusLevel`），分不出蓝/黄两档。色是用户按位定义的，
+      判据只有 `(statusCode >> 1) & 3`。
+
+    图标是白色线条 SVG，文件名 `<编号>-<key>.svg`（`resources/device_icons/`，
+    已注册为 `/res/device_icons/…`）。**不给 catalog 加 icon 字段**：那份 JSON 由 dc
+    工具生成，加了会被下次生成冲掉；`code` + `key` 已在行里，路径是纯拼装。
+
+    交互：悬停显示中文名；点击发起该类别的 80011 查询，**多页组合完成**后
+    （`classQueryFinished`，不是收到第一页就弹）再弹 `OpsDialog` 显示格式化结果。
+    重试期间不算完成；重试耗尽或超时按失败框显示。界面侧另有兜底超时，防
+    「查询根本发不出去」（未建链时 `_sendQuery` 只重新入队、不发信号）。
+*/
+Rectangle {
+    id: root
+
+    /// 当前选中载具的 `DeviceStatusManager`（OpsShell 注入）。
+    property var manager: null
+    /// 宿主 OpsShell：弹框宽度/位置与右栏对齐要用它。
+    property var shell: null
+
+    /// 条高：与底部状态栏同高（用户要求「高度与状态栏相同」）。
+    readonly property real _barHeight: ScreenTools.statusBarHeightFor(shell ? shell.height : 0)
+
+    /// 未收到 SUMMARY（无已装备类别）时高度收为 0，不在仪表下方留一条空带。
+    height: _count > 0 ? _barHeight : 0
+    color: "transparent"
+
+    readonly property var  _rows:    manager ? manager.devices : []
+    readonly property int  _count:   _rows.length
+    readonly property real _blockW:  _count > 0 ? width / _count : 0
+
+    /// 兜底超时：3 s 分页超时 × (1 + 2 次重试) = 9 s，再留余量。
+    readonly property int _pendingTimeoutMs: 12000
+
+    QGCPalette { id: qgcPal; colorGroupEnabled: true }
+
+    // ---- 状态码 → 颜色（用户定义：bit2-bit1，不是 statusLevel）----
+    function _colorFor(statusCode) {
+        switch ((statusCode >> 1) & 3) {
+        case 3:  return qgcPal.colorGreen
+        case 2:  return qgcPal.colorBlue
+        case 1:  return qgcPal.colorYellow
+        default: return qgcPal.colorRed
+        }
+    }
+
+    function _iconFor(row) {
+        return "/res/device_icons/" + ("000" + row.code).slice(-3) + "-" + row.key + ".svg"
+    }
+
+    function _rowFor(code) {
+        for (var i = 0; i < _rows.length; ++i) {
+            if (_rows[i].code === code) {
+                return _rows[i]
+            }
+        }
+        return null
+    }
+
+    // ---- 点击查询 → 等组合完成 → 弹框 ----
+    property int  _pendingCode: -1
+    property var  _dlgRow: null
+    property bool _dlgOk: false
+
+    function _requestQuery(row) {
+        if (!manager) {
+            return
+        }
+        _pendingCode = row.code
+        _dlgRow = null
+        _dlgOk = false
+        // 上一轮的标题不能留下：若该类别在结果到达前从 devices 里消失，`_showResult`
+        // 找不到行、标题会沿用上一次的类别名。
+        _dlgTitle = ""
+        _pendingTimer.restart()
+        manager.queryDeviceClass(row.code)
+    }
+
+    function _showResult(code, ok) {
+        _pendingCode = -1
+        _pendingTimer.stop()
+        _dlgRow = _rowFor(code)
+        _dlgOk = ok
+        if (_dlgRow) {
+            // `name` 行随 devicesChanged 重建，弹框标题另存一份，避免行消失后标题跟着空。
+            _dlgTitle = _dlgRow.name
+        }
+        _resultDialog.open()
+    }
+
+    property string _dlgTitle: ""
+
+    /// 结果框是否已打开（界面测试的判据；运行期无其它用途）。
+    readonly property bool _dialogOpen: _resultDialog.opened
+
+    /// 第 `i` 块的 Item（界面测试入口）。取委托只能用 `Repeater.itemAt()`：
+    /// 委托根的 `objectName` 虽然设了，但宿主侧按名字找不到 —— 2026-12-01 实测
+    /// `barItem->findChild<QQuickItem*>("deviceBlock_1")` 返回空指针，而 `itemAt(0)`
+    /// 读到的同一个对象 `objectName` 正是 `deviceBlock_1`。原因未查明，别把判据建在
+    /// `findChild` 上。
+    function _blockAt(i) {
+        return blocksRepeater.itemAt(i)
+    }
+
+    Connections {
+        target: root.manager
+        function onClassQueryFinished(code, ok) {
+            if (code === root._pendingCode) {
+                root._showResult(code, ok)
+            }
+        }
+    }
+
+    Timer {
+        id: _pendingTimer
+        interval: root._pendingTimeoutMs
+        repeat: false
+        onTriggered: {
+            if (root._pendingCode >= 0) {
+                root._showResult(root._pendingCode, false)
+            }
+        }
+    }
+
+    Row {
+        anchors.fill: parent
+        visible: root._count > 0
+
+        Repeater {
+            id: blocksRepeater
+            model: root._rows
+
+            delegate: Item {
+                id: block
+
+                // 界面测试按编号找块（`deviceBlock_<code>` / `deviceBlockFill_<code>`）。
+                objectName: "deviceBlock_" + modelData.code
+
+                readonly property var _row: modelData
+                /// 非末块右留 1 px，避免两色直接相接糊成一块。
+                readonly property int _gap: (index === root._count - 1) ? 0 : 1
+                // 测试直接读这两个值（比穿透到 Rectangle/Image 的子项更稳）。
+                readonly property color  _fillColor:  root._colorFor(block._row.statusCode)
+                readonly property string _iconSource: root._iconFor(block._row)
+
+                width:  root._blockW
+                height: root.height
+
+                Rectangle {
+                    id: fill
+                    objectName: "deviceBlockFill_" + block._row.code
+                    anchors.fill: parent
+                    anchors.rightMargin: block._gap
+                    color: block._fillColor
+                }
+
+                Image {
+                    objectName: "deviceIcon_" + block._row.code
+                    anchors.centerIn: fill
+                    // 块窄（20 类时约 13 px）时图标随块缩，不溢出；白色线条本就为深色块而画。
+                    width:  Math.max(6, Math.round(Math.min(fill.width, fill.height) * 0.62))
+                    height: width
+                    source: block._iconSource
+                    sourceSize.width:  width * 2
+                    sourceSize.height: height * 2
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+
+                MouseArea {
+                    id: hoverArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: root.manager !== null
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root._requestQuery(block._row)
+                }
+
+                ToolTip.visible: hoverArea.containsMouse
+                ToolTip.delay:   400
+                ToolTip.text:    block._row.name
+            }
+        }
+    }
+
+    // ---- 查询结果弹框（多页组合完成后才弹：见 classQueryFinished）----
+    OpsDialog {
+        id: _resultDialog
+        parent: root.shell ? root.shell : root
+        width: root.shell
+               ? OpsCommon.panelDialogWidth(root.shell.rightPanelWidth, root.shell.width,
+                                            root.shell.dialogLeftGap, root.shell.dialogRightGap)
+               : Math.round(320 * ScreenTools.uiTextScaleFactor)
+        x: root.shell
+           ? OpsCommon.panelDialogX(root.shell.rightPanelWidth, root.shell.width, root.shell.dialogLeftGap)
+           : 0
+        y: root.shell ? Math.max(0, Math.round((root.shell.height - height) / 2)) : 0
+        title: root._dlgTitle
+        modal: true
+        closePolicy: Popup.NoAutoClose
+
+        function _levelColor(level) {
+            switch (level) {
+            case "ok":   return "#4cc38a"
+            case "warn": return "#ffc107"
+            case "bad":  return "#ff6b6b"
+            default:     return "#9fb3d4"
+            }
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: Math.round(8 * ScreenTools.uiTextScaleFactor)
+
+            Text {
+                Layout.fillWidth: true
+                color: "#e6edf7"
+                font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
+                wrapMode: Text.Wrap
+                text: {
+                    if (!root._dlgRow) {
+                        return qsTr("查询未返回结果")
+                    }
+                    var lines = [qsTr("类别状态：%1").arg(root._dlgRow.statusText)]
+                    if (root._dlgOk) {
+                        lines.push(qsTr("记录：%1 条").arg(root._dlgRow.records.length))
+                    } else {
+                        lines.push(qsTr("查询失败：%1").arg(root._dlgRow.queryError || qsTr("未知原因")))
+                    }
+                    return lines.join("\n")
+                }
+            }
+
+            Repeater {
+                model: root._dlgOk && root._dlgRow ? root._dlgRow.records : []
+
+                delegate: Text {
+                    Layout.fillWidth: true
+                    font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
+                    wrapMode: Text.Wrap
+                    color: _resultDialog._levelColor(modelData.statusLevel)
+                    text: {
+                        var s = qsTr("实例 #%1 · %2").arg(modelData.instance).arg(modelData.statusText)
+                        s += modelData.timestampValid
+                             ? qsTr(" · 机载时刻 %1 ms").arg(modelData.timestampMs)
+                             : qsTr(" · 机载时刻不可用")
+                        if (modelData.valueInvalid) {
+                            s += qsTr(" · 数值不可用")
+                        }
+                        return s
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                OpsDialogButton {
+                    text: qsTr("知道了")
+                    kind: "cancel"
+                    onClicked: _resultDialog.close()
+                }
+            }
+        }
+    }
+}

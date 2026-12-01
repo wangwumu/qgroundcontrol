@@ -2867,9 +2867,9 @@ Item {
             // 姿态仪 + 罗盘：右边栏最下方，宽度自适应右边栏宽度，高度随宽等比缩放。
             Item {
                 id: instrumentsBlock
-                // 上（内容区↔仪表）/下（仪表↔窗口底）各留仪表高度 1/20 的空隙
+                // 上（内容区↔仪表）/下（仪表↔设备状态条）各留仪表高度 1/20 的空隙
                 readonly property real _vGap: height / 20
-                anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: _vGap }
+                anchors { horizontalCenter: parent.horizontalCenter; bottom: deviceStatusBar.top; bottomMargin: _vGap }
                 // ‼️ 不跟 parent.width：仪表面板宽取 `_instrBlockW` = min(272, 下限栏宽−20)。
                 //    栏宽 ≥292 时恒 272；窄栏（参数优先后可能出现）随下限缩小，但不随机位图
                 //    请求加宽而变大。
@@ -2891,6 +2891,24 @@ Item {
                     size: Math.max(0, (instrumentsBlock.width - 12) / 2)
                     vehicle: _selectedVehicle
                 }
+            }
+
+            // 设备状态条（2026-11-30 用户要求；12-01 改为**通栏**）：右栏最下方一行等宽色块，
+            // 高度与底部状态栏相同；仪表块锚在它上面。未收到 80010 概要时自身高度为 0（不放空带）。
+            // ‼️ 宽度＝右栏全宽、左右两边**贴右栏两条边**（用户 2026-12-01 原话：「按照右边栏的
+            //    宽度调整，两端都对齐右边栏的两边」）。不跟 `_instrBlockW`（那是仪表面板的宽度，
+            //    为的是机位图加宽右栏时仪表不跟着变大），也不再居中 —— 条是右栏的底边，不是仪表
+            //    的附属。栏宽随 `rightPanelWidth` 伸缩时，块的均分宽度自动跟着变。
+            DeviceStatusBar {
+                id: deviceStatusBar
+                objectName: "deviceStatusBar"
+                // ‼️ 底边贴右栏底（`bottomMargin: 0`），与左侧底部状态栏同一条底边；
+                //    仪表块与条之间的空隙由 `instrumentsBlock.bottomMargin` 单独给。
+                //    这里若再留一个 _vGap，条会比左侧状态栏高出一截，空态（条高 0）时
+                //    仪表底下的空隙还会变成两倍。
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                manager: opsShell._selectedVehicle ? opsShell._selectedVehicle.deviceStatus : null
+                shell:   opsShell
             }
 
             // 右栏中段：顶部=右栏顶、底部=姿态仪之上（空隙同原先的 _vGap），左右=右栏两侧。

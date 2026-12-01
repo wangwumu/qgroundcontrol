@@ -163,6 +163,23 @@ ToolIndicatorPage {
                 }
             }
 
+            // 设备状态（mavlink_devices v1）：有载具才可见——页面数据全部来自飞机
+            // 上报的 SUMMARY/查询响应，没有飞机时打开只能是空页。
+            SubMenuButton {
+                objectName: "toolbar_viewDeviceStatus"
+                implicitHeight: root._toolButtonHeight
+                Layout.fillWidth: true
+                visible: QGroundControl.multiVehicleManager.vehicles.count > 0
+                text: qsTr("设备状态")
+                imageResource: "/qmlimages/Gears.svg"
+                onClicked: {
+                    if (mainWindow.allowViewSwitch()) {
+                        mainWindow.closeIndicatorDrawer()
+                        mainWindow.showDeviceStatusPage()
+                    }
+                }
+            }
+
             SubMenuButton {
                 id: closeButton
                 objectName: "toolbar_viewClose"
