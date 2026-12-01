@@ -153,8 +153,25 @@ repos:
         name: vale sync (download styles)
         language: golang
         additional_dependencies:
-          - 'github.com/errata-ai/vale/v3@v3.14.2'
-        entry: vale sync
+          # ‼️ 必须写到 `cmd/vale` 子包：vale v3 的 main 包在 `cmd/vale`，**模块根没有
+          #    package**。写成模块根（`.../vale/v3@v3.14.2`）时 `go install` 会以
+          #    「module ... found, but does not contain package ...」失败，而 pre-commit 在
+          #    **装环境**阶段就报错退出 ⇒ `just lint` 一个钩子都跑不到（2026-11-24 实测）。
+          - 'github.com/errata-ai/vale/v3/cmd/vale@v3.14.2'
+        # ‼️ 先探 `library.json` 可达性再 sync。vale 用**硬编码**的
+        #    https://raw.githubusercontent.com/errata-ai/styles/master/library.json 解析
+        #    `Packages` 里的名字（`cmd/vale/library.go` 的 `getLibrary`，不可配置）；
+        #    该域名在国内网络常被重置 ⇒ `getLibrary` 返回空 ⇒ `Google` 被当成"本地目录/URL"
+        #    双错皆非 ⇒ E100 + `Execution stopped`，**整个 `just lint` 在此中断**，
+        #    后面的代码检查一个都跑不到（2026-11-24 实测）。探不到就只警告、不阻断：
+        #    文档 prose lint 由下面那个 `--no-exit` 钩子负责，本来就不阻断提交。
+        # ⚠️ 别把它简化回 `vale sync`：那会让"本机没网"退化成"整条 lint 不可用"。
+        # ⚠️ 也别写成 `vale sync || true`：那样 CI 上真正的配置错误（包名拼错等）也会被吞掉。
+        entry: >-
+          bash -c 'if curl -sfI --max-time 5
+          https://raw.githubusercontent.com/errata-ai/styles/master/library.json >/dev/null; then
+          vale sync; else
+          echo "[vale-sync] 跳过：拿不到 errata-ai/styles 的 library.json（raw.githubusercontent.com 不可达），本轮文档 prose lint 为空跑。"; fi'
         files: ^(docs/|\.vale\.ini$)
         pass_filenames: false
   - repo: https://github.com/errata-ai/vale
