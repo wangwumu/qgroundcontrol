@@ -666,14 +666,26 @@ OpsShell {
             _startLandFlow(OpsCommon.LAND_KIND_MC_RESCUE, task)
         } else if (a.kind === "park") {
             _post("/api/tasks/" + task.task_id + "/park", null, function(status) {
-                if (status !== 200) { console.warn("OpsView park", status); return }
+                if (status !== 200) {
+                    console.warn("OpsView park", status)
+                    // 后端未接受（任务已终结/状态不符/服务器不可达）：命令不会发出，
+                    // 必须让操作员知道飞机没有被停泊，不能只留 console。
+                    QGroundControl.showMessageDialog(opsView, qsTr("停泊指令未发出"),
+                        qsTr("后端未接受停泊（HTTP %1），指令未下发，请刷新任务状态后重试。")
+                            .arg(status))
+                    return
+                }
                 // 停泊离线命令（路径 C：gcs_server 只落库，命令由 QGC 发）：
-                // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN(246)，param1=4 autopilot 下电、param2=2 强制
+                // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN(246)：
+                //   param1=2 关飞控、param2=2 关上位机、param6=0 安全互锁（落地才许）。
+                //   showError=true：DENIED（未落地）或 1.2 s 无回执要弹错，不能静默。
                 // 经该机自己的加密上行链路（LinkInterface）下发——同样按 deviceID 取机，
                 // 而不是 activeVehicle（多机在连会把指令下到别的飞机上）。
                 var v = _vehicleForTask(task)
-                if (v) v.sendCommand(1, 246, false, 4, 2)
-                else console.warn("OpsView 停泊：该机未连接，无法下发离线命令")
+                if (v) v.sendCommand(1, 246, true, 2, 2)
+                else QGroundControl.showMessageDialog(opsView, qsTr("停泊指令未发出"),
+                    qsTr("未找到该任务无人机（deviceID %1）的连接，停泊指令未下发，请检查现场链路。")
+                        .arg(task && task.device_id ? task.device_id : "—"))
             })
         }
         _pendingAction = null
