@@ -88,7 +88,7 @@ Item {
                             id:                 qgcButton
                             objectName:         "toolbar_qgcLogo"
                             Layout.fillHeight:  true
-                            icon.source:        "/res/QGCLogoFull.svg"
+                            icon.source:        "/res/QGCLogoWhite.svg"
                             logo:               true
                             onClicked:          mainWindow.showToolSelectDialog()
                         }
