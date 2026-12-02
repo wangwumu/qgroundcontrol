@@ -63,6 +63,19 @@ OpsShell {
     // 两档由**后端** `site.go ListSlots` 的参数分流（QGC 侧不做任何过滤，判据全程在后端）。
     property var  _slots:          []      // 本站可用机位（site_id=_mySiteId）
     property var  _slotsAll:       []      // 本站已核准机位（含维护/故障；平面图 + 范围圈用）
+    // 无人机档案（`GET /api/uavs`）：本视图取**降落伞配置**的唯一来源。
+    // ‼️ 站点视图不进 ③ `/ops/route-tasks`（`routeLayersEnabled === false`）⇒ 拿不到
+    //    `devices[].parachute_equipped`；而应急按钮的标签（「锁桨抛伞」/「锁桨坠机」）
+    //    和确认框文案都取决于它。`/api/uavs` 是同一张 `table_uav` 的既有投影（同样带
+    //    `device_id` 与 `parachute_equipped`），不新增后端端点。
+    // ⚠️ 字段缺失/查不到 ⇒ `OpsCommon.parachuteEquippedFor` 一律 false（fail-closed：
+    //    没有依据时不能承诺会抛伞）。
+    property var  _uavProfiles:    []
+    // 上一轮 `_uavProfiles` 载荷的内容指纹：内容没变就别换引用（同 `_tasksJson` 的理由）。
+    property string _uavProfilesJson: ""
+    // 会话代次：登出自增。`/api/uavs` 是异步的，登出清空后**在途响应仍会回来**；
+    // 回调不比对代次就会把 A 站的档案回填给 B 站账号（登出竞态）。
+    property int _uavProfilesGeneration: 0
     // 范围圈的**原料**（本站已核准机位数组），绑定给骨架的 `_slotList`（见实例化处）。
     // 由 `_updateSlotList()` 按几何指纹维护，**不是**直接把 `_slotsAll` 递过去——理由见该函数。
     property var  _slotListValue:  []
@@ -224,6 +237,7 @@ OpsShell {
     onPolled: {
         _fetchSlots()
         _fetchSlotsAll()
+        _fetchUavProfiles()
     }
     // 选中任务 → 找到停放其无人机的机位，点亮之；若是**到站**卡片，另把地图切到该飞机。
     // ⚠️ 本信号的**唯一**来源是列表点击（骨架 `selectTask` 发它）；点地图 marker 走的是
@@ -256,6 +270,51 @@ OpsShell {
             if (status === 200 && Array.isArray(data)) { _slotsAll = data; _updateSlotList(data) }
             else console.warn("OpsView slots(all)", status)
         })
+    }
+    // 无人机档案（`GET /api/uavs`，整份 UAV 投影；界面只用 `device_id` 与
+    // `parachute_equipped` 两个字段）。用途：应急按钮的标签与确认框文案。
+    // ‼️ 与上面两次机位请求一样挂在 `polled()` 上（2s 一轮）；**非 SITE_ATC 角色不发**
+    //    （`_isSiteATC` 是角色判据，不是"视图不存在"）。
+    //    内容没变就**不换引用**（`_uavProfilesJson` 指纹）：`parachuteEquipped` 是在按钮的
+    //    `text:` 绑定里求值的，每轮都换数组会让每张卡的标签绑定每 2s 无谓重估一次。
+    // ⚠️ 失败只留痕、保留旧数据：标签退回"上一轮已知的档案"，总比把带伞的飞机改写成
+    //    「锁桨坠机」好（空列表会让 `parachuteEquippedFor` 判 false）。
+    // ⚠️ 后端 `/api/uavs` 对 SITE_ATC 的收窄是两条：`current_site_id ∈ roleSiteIDs`，
+    //    **或** `company_id ∈ 本场地所属公司`（供任务指派）——不是只按 `roleSiteIDs`。
+    //    不在其中的任务飞机，标签会静默落到「锁桨坠机」（fail-closed 方向，
+    //    见 `OpsCommon.parachuteEquippedFor`）。
+    function _fetchUavProfiles() {
+        if (!_isSiteATC) return
+        var generation = _uavProfilesGeneration
+        _get("/api/uavs", function(status, data) {
+            // 登出（或切换账号）已开启新一轮会话：本次响应作废。
+            // ‼️ 只清 `_uavProfiles` 不够——回调仍会无条件回填，B 站账号会看到 A 站的
+            //    降落伞配置，而这个错值会写进不可撤销操作记录的理由行。
+            if (generation !== _uavProfilesGeneration) return
+            if (status !== 200 || !Array.isArray(data)) {
+                console.warn("OpsView uavs", status)
+                return
+            }
+            var json = JSON.stringify(data)
+            if (json === _uavProfilesJson) return
+            _uavProfilesJson = json
+            _uavProfiles = data
+        })
+    }
+
+    // 登出清空站点专属缓存（与 `OpsShell` 清 `_tasks` 系列同口径）：不清的话，
+    // 「A 站账号登出 → B 站账号登录」在 B 的首轮 `/api/uavs` 到达前，卡片标签与
+    // 确认框会沿用 A 站的降落伞配置（`_tasks` 已清、任务卡还没建出来，窗口很短，
+    // 但一旦 device_id 撞上就是错的后果文案）。指纹一并清，避免首轮被"内容没变"跳过。
+    Connections {
+        target: AuthController
+        function onLoggedInChanged() {
+            if (AuthController.loggedIn) return
+            opsView._uavProfiles = []
+            opsView._uavProfilesJson = ""
+            // 作废所有在途 `/api/uavs` 响应（登出竞态）。
+            opsView._uavProfilesGeneration++
+        }
     }
 
     /// 本站机位范围圈的**原料**身份守卫
@@ -689,6 +748,279 @@ OpsShell {
             })
         }
         _pendingAction = null
+    }
+
+    //=========================================================================
+    // 「锁桨抛伞 / 锁桨坠机」：空中停止（飞行终止，用户 2026-12-01）
+    //=========================================================================
+    // 用户原话：「把'停桨抛伞'的控制逻辑复制到起飞控制界面中申请切出界面……同时，在点击
+    // 申请切出后的界面中，把'停桨抛伞'按钮也放在卡片上靠右放置」，并明确「沿用 qgc1 相同的
+    // 逻辑和流程」。故本段是 `RomView.qml` 同名实现的**逐条对应**：确认框 → 写库
+    // （`POST /tasks/:id/terminate`）→ 写成功后才下发 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    // 与监控员视图的**主要差异**（站点视图特有）：
+    //   ① 任务来源是 `_tasks`（① overview），不是 ③ `_routeTasks`；
+    //   ② 卡片出现在 TAKEOFF（申请切出）、IN_FLIGHT（签出/回航，或降落机场签入后的
+    //      【降落】/【切换多旋翼降落】）与 LANDING（已确认降落、未落地、载具在线）三态
+    //      ⇒ **本视图的可点判据**放行这三态（后端状态闸只收 IN_FLIGHT + LANDING）。
+    //      LANDING 是 2026-12-02 用户裁定追加的：降落机场
+    //      签入后的卡片上把【停泊（待落地）】换成【锁桨抛伞 / 锁桨坠机】；
+    //   ③ 降落伞配置来自 `GET /api/uavs`（`_uavProfiles`），不是 ③ 的 `devices[]`；
+    //   ④ 确认框贴触发卡片的下缘（`_confirmAnchorY`），`RomView` 是垂直居中。
+    // ‼️ 可点判据（设备完好性只有 `100` 放行）与 qgc1 是**同一份**：本视图的
+    //    `_flightTerminationAvailable` → `OpsCommon.flightTerminationAllowed`。
+    // ⚠️ 后端 `/tasks/:id/terminate` 的角色闸自 2026-12-02 起包含 `SITE_ATC`
+    //    （用户裁定「授权场地操作员有权限」）；数据范围是 `taskReturnScopeOrReject`
+    //    （场地并集 ∪ 航线名册），对 SITE_ATC 起作用的是场地并集分支 ⇒ 只处置得了本站任务。
+    //    状态闸自 2026-12-02 起收 `IN_FLIGHT` + `LANDING`（`handlers/task.go`）⇒ TAKEOFF
+    //    卡片上确认后仍会得到「空中停止未生效 + 后端 409 文案」（该档后端未放开）；
+    //    LANDING 则是本轮为「确认降落后的卡片」放开的，端点与前端判据必须同步，否则
+    //    按钮会以 409「任务当前不在飞行中」失败。
+
+    /// 待确认的任务（确认框打开期间非 null）。
+    property var _terminationPendingTask: null
+
+    /// 写库请求是否在途（防重复提交；超时后丢弃迟到的响应）。
+    property bool _terminationRequestPending: false
+
+    /// 写库请求代次。理由与 `RomView._terminationRequestSeq` 逐字相同：只判 pending 会让
+    /// 「第 1 次超时后重试」把迟到的 200 当成第 2 次的成功 ⇒ 发两次飞行终止。
+    property int _terminationRequestSeq: 0
+
+    /// 写库超时兜底（QML 的 XHR 没有 timeout，见 `RomView` 同款注释）。
+    /// 超时**不自动重发**：写库可能已在服务端生效，且飞行终止不可撤销。
+    Timer {
+        id: terminationRequestTimer
+        interval: 10000; repeat: false
+        onTriggered: {
+            if (!opsView._terminationRequestPending) return
+            opsView._terminationRequestPending = false
+            opsView._terminationRequestSeq++   // 作废这一代的迟到响应
+            QGroundControl.showMessageDialog(opsView, qsTr("空中停止未确认"),
+                qsTr("请求超时：未收到服务器回应，飞行终止指令未下发。\n"
+                     + "数据库是否写入未能确认，请核对后再决定是否重试（重试会再写一条记录）。"))
+        }
+    }
+
+    /// 取**当前**任务行（按 task_id 从最新一轮 overview 里找）。
+    /// ‼️ 与 `RomView._freshTask` 同一条纪律：`TaskListPanel` 传进来的是**渲染快照**，
+    ///    确认框是模态的、可以开着很久，期间状态/处置方式都可能变化 ⇒ 发指令前必须重取。
+    function _freshTask(task) {
+        if (!task) return null
+        var rows = opsView._tasks
+        if (!rows) return null
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i] && Number(rows[i].task_id) === Number(task.task_id)) return rows[i]
+        }
+        return null
+    }
+
+    /// 读不到链路状态 ⇒ 按"不能确认恢复"处理（fail-closed）。与 `RomView` 逐字相同。
+    function _vehicleLinkLost(v) {
+        if (!v || !v.vehicleLinkManager) return true
+        return v.vehicleLinkManager.communicationLost === true
+    }
+
+    /// 任务对应无人机的降落伞配置（`table_uav.parachute_equipped`）。
+    /// ‼️ 站点视图**不进** ③ `/ops/route-tasks`（`routeLayersEnabled === false`），
+    ///    故不像 `RomView` 那样读 `_routeDevices`，改读本视图每轮 `GET /api/uavs`
+    ///    拿到的 `_uavProfiles`（同一张表的档案投影，字段名一致）。
+    /// 判据仍全在 `OpsCommon.parachuteEquippedFor`（查不到/缺字段 ⇒ false，fail-closed）。
+    /// ‼️ 读 `opsView._uavProfiles` 顺带建立绑定依赖：每轮轮询换引用 ⇒ 标签跟着刷新。
+    function _parachuteEquipped(task) {
+        return OpsCommon.parachuteEquippedFor(opsView._uavProfiles,
+                                              task ? task.device_id : 0)
+    }
+
+    /// 「锁桨抛伞 / 锁桨坠机」当前是否可点（用户 2026-12-01）：与虚拟类 `015` 设备完好性
+    /// 绑定 —— **只有 `100`（危机）放行**；`111`（完好）/`110`（无法评估）/未知一律置灰。
+    /// 判据本体在 `OpsCommon.flightTerminationAllowed`（纯函数、`tst_OpsCommon.qml` 有用例）。
+    /// 前置：任务在**起飞中/航线中/降落中**、载具在连、链路未断（与
+    /// `_beginFlightTerminationConfirm` 同一份），外加设备完好性。
+    /// ‼️ `v.deviceStatus.integrityStatus` 是 Q_PROPERTY（NOTIFY `summaryChanged`），
+    ///    在绑定求值里读到它即登记依赖 ⇒ 完好性一变，按钮跟着变灰/变亮，不用另开 Timer。
+    /// ‼️ 载具对象没有 `deviceStatus`、或尚未收到 SUMMARY_V2 ⇒ `undefined`/`-1`，
+    ///    兜底落到"不可点"（fail-closed）。
+    function _flightTerminationAvailable(task) {
+        try {
+            // 上一次写库仍在途（10s 窗口）：置灰，避免二次确认落到 `_execFlightTermination`
+            // 的静默 return 上——操作员会把它误读成"已成功"。
+            if (opsView._terminationRequestPending) return false
+            var fresh = opsView._freshTask(task)
+            if (!fresh) return false
+            // 三态共用 `OpsCommon.flightTerminationStatusAllowed`：TAKEOFF 卡片也在本视图
+            // 提供了这颗按钮（用户 2026-12-01）；LANDING 是 2026-12-02 追加的。
+            if (!OpsCommon.flightTerminationStatusAllowed(fresh.status)) return false
+            var v = opsView._vehicleForTask(fresh)
+            if (!v) return false
+            if (opsView._vehicleLinkLost(v)) return false
+            var ds = v.deviceStatus
+            var status = ds ? ds.integrityStatus : -1
+            return OpsCommon.flightTerminationAllowed(status)
+        } catch (e) {
+            console.warn("OpsView._flightTerminationAvailable 判据异常:", e)
+            return false
+        }
+    }
+
+    /// 打开「空中停止」确认框。本函数**不写库、不发指令**：只把后果摆给用户看。
+    /// 前置只做**前提类**检查（任务仍在起飞中/航线中/降落中、载具可达、链路在、完好性为危机）——
+    /// **不预判**飞控结论；PX4 侧没有滞空/高度闸（2026-12-02 裁定），本端也不拿 `flying` 当闸
+    /// （旧载具可能 `flying === false`，会吞掉一条本该发出的应急指令）。
+    function _beginFlightTerminationConfirm(task) {
+        var fresh = opsView._freshTask(task)
+        if (!fresh) {
+            QGroundControl.showMessageDialog(opsView, qsTr("无法执行空中停止"),
+                qsTr("该任务已不在当前任务列表中（可能已结束或被撤销），本次未生效。"))
+            return
+        }
+        if (!OpsCommon.flightTerminationStatusAllowed(fresh.status)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("无法执行空中停止"),
+                qsTr("任务当前状态为「%1」，只有起飞中、航线中或降落中的任务可以执行空中停止。\n"
+                     + "数据库与飞机均未做任何改动。")
+                    .arg(OpsCommon.statusLabel(fresh.status ? fresh.status : "")))
+            return
+        }
+        var v = opsView._vehicleForTask(fresh)
+        if (!v) {
+            QGroundControl.showMessageDialog(opsView, qsTr("无法执行空中停止"),
+                qsTr("未找到该任务（%1）对应无人机的连接，请检查现场链路。\n"
+                     + "数据库与飞机均未做任何改动。")
+                    .arg(fresh.uav_no ? fresh.uav_no : "—"))
+            return
+        }
+        if (opsView._vehicleLinkLost(v)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("无法执行空中停止"),
+                qsTr("该无人机链路中断，无法下发飞行终止指令。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        // 设备完好性闸（用户 2026-12-01）：只有 `100`（危机）放行。按钮本就是灰的，
+        // 但完好性可能在点按瞬间变化 ⇒ 这里重查一次，别让置灰规则被绕过。
+        if (!opsView._flightTerminationAvailable(fresh)) {
+            var integrityText = v.deviceStatus ? v.deviceStatus.integrityText : qsTr("未知")
+            QGroundControl.showMessageDialog(opsView, qsTr("无法执行空中停止"),
+                qsTr("当前设备完好性状态为「%1」，只有危机（100）状态才允许执行空中停止。\n"
+                     + "数据库与飞机均未做任何改动。").arg(integrityText))
+            return
+        }
+        opsView._terminationPendingTask = fresh
+        flightTerminationConfirmDialog.open()
+    }
+
+    /// 确认框里「确认锁桨抛伞 / 锁桨坠机」：**先写库、写成功后才发 185**。
+    /// 失败语义沿用同族客户端写库链（`RomView._execEmergencyLanding` 各档，不是
+    /// `_execPendingAction`——它没有 4xx/5xx/超时三档）：4xx ⇒ 明确"未生效、未发"；
+    /// 超时/5xx ⇒ "结果未知、未发"；库已写而指令没发 ⇒ "记录已写、指令未发出"。
+    function _execFlightTermination() {
+        var task = opsView._terminationPendingTask
+        opsView._terminationPendingTask = null
+        if (!task) return
+        if (opsView._terminationRequestPending) return
+
+        // 确认框开着的时候条件可能已经变化（任务结束、飞机掉线）⇒ 全部重查。
+        var fresh = opsView._freshTask(task)
+        if (!fresh || !OpsCommon.flightTerminationStatusAllowed(fresh.status)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间任务状态已变化，本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        var v = opsView._vehicleForTask(fresh)
+        if (!v || opsView._vehicleLinkLost(v)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间无人机链路中断，本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        // 设备完好性闸：确认框开着时完好性可能已离开「危机」⇒ 按"条件已变化"取消
+        // （与按钮置灰同一份判据）。
+        if (!opsView._flightTerminationAvailable(fresh)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间设备完好性状态已变化（不再是危机 100），本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+
+        // 坐标必填：185 本身不用坐标，但后端要用它生成**紧急处理记录**（缺失/0,0 一律 400）。
+        // 取不到就**不写库、不发指令**——与服务端同一条口径。
+        var lat = v.coordinate ? v.coordinate.latitude : NaN
+        var lon = v.coordinate ? v.coordinate.longitude : NaN
+        if (!OpsCommon.isValidWaypoint(lat, lon)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("空中停止已取消"),
+                qsTr("未取到飞机当前位置，无法生成紧急处理记录。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        var body = {
+            reason: opsView._parachuteEquipped(fresh)
+                    ? qsTr("站点操作员在起飞控制界面确认空中停止（锁桨抛伞）")
+                    : qsTr("站点操作员在起飞控制界面确认空中停止（锁桨坠机）"),
+            source: "qgc",
+            lat: lat,
+            lon: lon
+        }
+        var seq = ++opsView._terminationRequestSeq
+        opsView._terminationRequestPending = true
+        terminationRequestTimer.restart()
+        opsView._post("/api/tasks/" + fresh.task_id + "/terminate", body, function(status, data) {
+            // 超时兜底已经向用户报过"未确认、指令未下发" ⇒ 迟到的响应一律丢弃。
+            if (seq !== opsView._terminationRequestSeq) return
+            opsView._terminationRequestPending = false
+            terminationRequestTimer.stop()
+            if (status === 0) {
+                QGroundControl.showMessageDialog(opsView, qsTr("空中停止未确认"),
+                    qsTr("与服务器的通信中断，无法确认写库结果，飞行终止指令未下发。\n"
+                         + "请先确认飞机状态，再决定是否重试（重试会再写一条记录）。"))
+                console.warn("OpsView 空中停止无响应（status 0）")
+                return
+            }
+            // 成功 = 200 **且**回执明确说这是 FLIGHT_TERMINATION（中间层 200 HTML 页同样不可信）。
+            if (status !== 200 || !data || data.status !== "FLIGHT_TERMINATION") {
+                if (status >= 400 && status < 500) {
+                    QGroundControl.showMessageDialog(opsView, qsTr("空中停止未生效"),
+                        ((data && (data.error || data.reason)) || ("HTTP " + status))
+                        + qsTr("\n本次未生效，飞行终止指令未发出。"))
+                } else {
+                    QGroundControl.showMessageDialog(opsView, qsTr("空中停止未确认"),
+                        qsTr("服务器未确认操作记录已写入（HTTP %1），飞行终止指令未下发。\n"
+                             + "数据库是否写入未能确认，请核对后决定是否重试（重试会再写一条记录）。")
+                            .arg(status))
+                }
+                console.warn("OpsView 空中停止写库失败:", status, JSON.stringify(data))
+                return
+            }
+            // ---- 库已写：从这里开始，失败一律报「记录已写、指令未发出」----
+            opsView._sendFlightTerminationCommand(fresh)
+        })
+    }
+
+    /// 写库成功之后才走到这里：下发 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    ///
+    /// ‼️ `param1 = 1` **必须**：规范规定 > 0.5 才触发终止，传 0 飞控回 DENIED、什么都不做。
+    /// ‼️ `showError = true`：飞控的 ACK 错误（如未解锁 DENIED）会以应用消息告知操作员；
+    ///    但本端**不把它当成"没发出去"**：命令确实已交给链路。
+    function _sendFlightTerminationCommand(fresh) {
+        var live = opsView._vehicleForTask(fresh)
+        if (!live) {
+            QGroundControl.showMessageDialog(opsView, qsTr("记录已写、指令未发出"),
+                qsTr("未找到该任务无人机（deviceID %1）的连接。\n"
+                     + "紧急处理记录与操作日志已写入数据库；链路恢复后请重新执行本按钮。")
+                    .arg(fresh && fresh.device_id ? fresh.device_id : "—"))
+            return
+        }
+        if (opsView._vehicleLinkLost(live)) {
+            QGroundControl.showMessageDialog(opsView, qsTr("记录已写、指令未发出"),
+                qsTr("链路中断，飞行终止指令未下发。\n"
+                     + "紧急处理记录与操作日志已写入数据库；链路恢复后请重新执行本按钮。"))
+            return
+        }
+        live.sendCommand(1, OpsCommon.MAV_CMD_DO_FLIGHTTERMINATION, true,
+                         1, 0, 0, 0, 0, 0, 0)
+        opsView._poll()
+        // 成功路径**不弹框**（同迫降）：确认框已经点过一次；操作员看到的反馈是飞机行为。
+        // ⚠️ 185 的 ACK 不回到**本函数的回调**（sendCommand 没有回调），但失败不是静默的：
+        //    `showError=true` 会把 DENIED/FAILED 以应用消息告知操作员（`MavCommandQueue`
+        //    的 `showCommandAckError`）；本端不重复弹框。
     }
     //---- 起飞 / 降落 ----
     // 取**本任务指定的那架**载具，不用 `activeVehicle`：后者是"当前选中"的载具，
@@ -2478,6 +2810,12 @@ OpsShell {
                         cardBorderColor: "#6f9fd8"
                         canTakeoffFn: opsView._canTakeoff
                         takeoffBlockReasonFn: opsView._takeoffBlockReason
+                        // 卡片上「锁桨抛伞 / 锁桨坠机」的标签与置灰判据（用户 2026-12-01，
+                        // 「沿用 qgc1 相同的逻辑和流程」）：两条都**注入函数**（不是值），
+                        // 判据唯一实现在本视图（`_parachuteEquipped` / `_flightTerminationAvailable`），
+                        // 面板只消费。未注入 ⇒ 标签按"未配备"、按钮恒置灰（fail-closed）。
+                        parachuteEquipped: opsView._parachuteEquipped
+                        flightTerminationAvailable: opsView._flightTerminationAvailable
                         // 点整项：选中任务 + 同步点亮对应机位（骨架负责写 _selectedTaskId）
                         onTaskSelected: function(task) { opsView.selectTask(task) }
                         // ‼️ 八个动作都在 `open()` **之前**把触发卡片的下缘记进 `_confirmAnchorY`，
@@ -2532,6 +2870,15 @@ OpsShell {
                             slotDialog.open()
                         }
                         onHandoverProposed: function(taskId, phase) { opsView._proposeHandover(taskId, phase) }
+                        // 卡片上的「锁桨抛伞 / 锁桨坠机」（用户 2026-12-01）：与上面八个动作**同款**，
+                        // 先把触发卡片的下缘记进 `_confirmAnchorY`（确认框贴卡片下方），再开框。
+                        // ⚠️ 不走 `_pendingAction`：它不是"红绿确认"那一族——本动作有**自己**的
+                        //    确认框（`flightTerminationConfirmDialog`，正文按带伞/无伞分开写后果），
+                        //    而且确认后是"写库 → 连发 185"两步链，与 `_execPendingAction` 的分派形状不同。
+                        onFlightTerminationRequested: function(task, cardBottomY) {
+                            opsView._confirmAnchorY = taskListPanel.mapToItem(opsView, 0, cardBottomY).y
+                            opsView._beginFlightTerminationConfirm(task)
+                        }
                         // 用户 2026-09-23：「执行"签出"、"取消"、"回航"都需要弹窗确认」。
                         // ‼️ 三者都是**先落库、再下指令**——写库那步在服务端事务里（见 `_execReturn`），
                         //    前端这里只负责"别让一次误触就直接发出去"。
@@ -3073,6 +3420,83 @@ OpsShell {
                     kind: opsView._pendingConfirmButtonKind()
                     width: Math.min(implicitWidth, parent.width)
                     onClicked: { actionConfirmDialog.close(); opsView._execPendingAction() }
+                }
+            }
+        }
+    }
+
+    //-------------------------------------------------------------------------
+    // 「空中停止」确认框（飞行终止，用户 2026-12-01；版式与 `RomView` 同款）
+    //-------------------------------------------------------------------------
+    // 按钮叫「锁桨抛伞」/「锁桨坠机」；两者下发的都是 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    // 确认按钮**红**（不可撤销的应急处理），正文必须写明后果——**且按带伞/无伞分开说**：
+    // 无伞时是坠机，不能沿用"会抛伞"的措辞。
+    // ‼️ 位置与 `actionConfirmDialog` **逐字同款**：贴右边栏、上部对齐**触发它的那张任务卡片**
+    //    的下缘（`_confirmAnchorY`，由 `onFlightTerminationRequested` 写入），`-1` 时兜底居中。
+    OpsDialog {
+        id: flightTerminationConfirmDialog
+        parent: opsView
+        width: OpsCommon.panelDialogWidth(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap, opsView.dialogRightGap)
+        x: OpsCommon.panelDialogX(opsView.rightPanelWidth, opsView.width, opsView.dialogLeftGap)
+        y: opsView._confirmAnchorY < 0
+           ? Math.max(0, (opsView.height - height) / 2)
+           : Math.max(0, Math.min(opsView._confirmAnchorY + 6, opsView.height - height - 12))
+        modal: true
+        property bool _parachute: opsView._terminationPendingTask
+                                 ? opsView._parachuteEquipped(opsView._terminationPendingTask) : false
+        title: flightTerminationConfirmDialog._parachute ? qsTr("确认锁桨抛伞") : qsTr("确认锁桨坠机")
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                color: "#e6edf7"; font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
+                wrapMode: Text.Wrap
+                text: {
+                    var t = opsView._terminationPendingTask
+                    if (!t) return ""
+                    return qsTr("飞行任务：%1\n无人机：%2")
+                        .arg(t.task_no ? t.task_no : "—")
+                        .arg(t.uav_no ? t.uav_no : "—")
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                // 亮琥珀 `#ffc107` —— 深绿底 `#0f2f2c` 上 8.80:1（`OpsDialog.qml` 文件头的实算表）。
+                color: "#ffc107"; font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                wrapMode: Text.Wrap
+                // 三条必须让操作员看到：① 先写库再发指令；② 带伞/无伞各自的物理后果；
+                // ③ 不可撤销（飞控忽略遥控输入直到断电重启）。
+                text: {
+                    var head = qsTr("确认后将生成一条紧急处理记录并写入操作日志，写库成功后才向飞机下发「空中停止」（飞行终止）指令：")
+                    var tail = qsTr("\n本操作不可撤销，飞控会忽略遥控等输入直到断电重启。")
+                    if (flightTerminationConfirmDialog._parachute) {
+                        return head + qsTr("立即停止电机，并自动抛出降落伞。飞机将失去全部动力。") + tail
+                    }
+                    return head + qsTr("立即停止电机。本机未配备降落伞，飞机将失去动力直接坠落（坠机）。") + tail
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                layoutDirection: Qt.RightToLeft
+                spacing: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                // 白 = 取消（不改变任何状态）
+                OpsDialogButton {
+                    text: qsTr("取消")
+                    kind: "cancel"
+                    width: Math.min(implicitWidth, parent.width)
+                    onClicked: { opsView._terminationPendingTask = null; flightTerminationConfirmDialog.close() }
+                }
+                // 红 = 执行空中停止（不可撤销的应急处理）
+                OpsDialogButton {
+                    text: flightTerminationConfirmDialog._parachute ? qsTr("确认锁桨抛伞") : qsTr("确认锁桨坠机")
+                    kind: "danger"
+                    width: Math.min(implicitWidth, parent.width)
+                    onClicked: {
+                        flightTerminationConfirmDialog.close()
+                        opsView._execFlightTermination()
+                    }
                 }
             }
         }

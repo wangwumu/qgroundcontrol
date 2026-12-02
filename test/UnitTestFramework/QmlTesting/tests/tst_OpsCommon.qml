@@ -160,6 +160,57 @@ TestCase {
         compare(rows[0].who, "#5")
     }
 
+    /// 应急菜单标签的来源：③ `devices[].parachute_equipped`（用户 2026-12-01）。
+    /// 带伞 →「锁桨抛伞」，无伞/未知 →「锁桨坠机」。未知一律 false 是 **fail-closed**：
+    /// 没有依据时不能承诺会抛伞。
+    function test_parachuteEquippedFor() {
+        var devices = [
+            { device_id: 9430, parachute_equipped: true },
+            { device_id: 9431, parachute_equipped: false },
+            { device_id: 9432 },                      // 缺字段：旧后端 / 缺列
+            { device_id: 9433, parachute_equipped: "true" }, // 字符串不是布尔
+            { device_id: 0, parachute_equipped: true }       // 未学到映射：0 不得被认领
+        ]
+        compare(OpsCommon.parachuteEquippedFor(devices, 9430), true)
+        compare(OpsCommon.parachuteEquippedFor(devices, 9431), false)
+        compare(OpsCommon.parachuteEquippedFor(devices, 9432), false, "缺字段必须按未配备处理")
+        compare(OpsCommon.parachuteEquippedFor(devices, 9433), false, "字符串 \"true\" 不得当真")
+        // 编号可能是字符串（JSON 数字过大或驱动导出）：按数值比较，不能 === 直接比。
+        compare(OpsCommon.parachuteEquippedFor(devices, "9430"), true)
+        // 查不到 / 非法 deviceID：false，且不得命中 0 号或 undefined 行。
+        compare(OpsCommon.parachuteEquippedFor(devices, 9999), false)
+        compare(OpsCommon.parachuteEquippedFor(devices, 0), false)
+        compare(OpsCommon.parachuteEquippedFor([], 9430), false)
+        compare(OpsCommon.parachuteEquippedFor(null, 9430), false)
+    }
+
+    /// 应急菜单「锁桨抛伞 / 锁桨坠机」的置灰判据（用户 2026-12-01）：
+    /// **只有设备完好性 `100`（危机）才放行**；`111`（完好）/`110`（无法评估）/
+    /// 未知一律禁止 —— fail-closed，完好状态下不该给"停机抛伞"入口。
+    function test_flightTerminationAllowed() {
+        // 合法码（01 §2.5）：7=`111` 完好 / 1=`100` 危机 / 3=`110` 无法评估。
+        // 命名常量与数值的对应关系也钉住（界面/测试都只应引用常量或实数，不写别的魔术数）。
+        compare(OpsCommon.INTEGRITY_NORMAL, 7)
+        compare(OpsCommon.INTEGRITY_CRISIS, 1)
+        compare(OpsCommon.INTEGRITY_INDETERMINATE, 3)
+        compare(OpsCommon.flightTerminationAllowed(1), true, "100（危机）应放行")
+        compare(OpsCommon.flightTerminationAllowed(7), false, "111（完好）必须置灰")
+        compare(OpsCommon.flightTerminationAllowed(3), false, "110（无法评估）必须置灰")
+        // 0=`000`（未安装，虚拟类下不出现）、其余保留码：一律不得放行。
+        compare(OpsCommon.flightTerminationAllowed(0), false)
+        compare(OpsCommon.flightTerminationAllowed(2), false)
+        compare(OpsCommon.flightTerminationAllowed(4), false)
+        compare(OpsCommon.flightTerminationAllowed(6), false)
+        // 未知：未收到 SUMMARY_V2 / 载具没有 deviceStatus —— `undefined` 尤其关键：
+        // `enabled:` 拿到 undefined 会退回默认 true（本仓踩过的坑）。
+        compare(OpsCommon.flightTerminationAllowed(-1), false)
+        compare(OpsCommon.flightTerminationAllowed(undefined), false)
+        compare(OpsCommon.flightTerminationAllowed(null), false)
+        // 形状变了（字符串/布尔）不是"状态是危机"：严格比较，不得放过。
+        compare(OpsCommon.flightTerminationAllowed("1"), false)
+        compare(OpsCommon.flightTerminationAllowed(true), false)
+    }
+
     /// 跨机按时间**倒序**合并（§6.2 步骤 5）。
     function test_mergesAcrossVehiclesNewestFirst() {
         var vs = _vehicles([
@@ -1417,6 +1468,110 @@ TestCase {
         verify(OpsCommon.landingAccepted(t), "夹具前提：`landing_accepted` 确实为真")
         verify(OpsCommon.inboundActionable(t, 2, {}) === false,
                "任务 READY（还没起飞）⇒ 动作闸必须给出**真 bool** false，哪怕已接引")
+    }
+
+    //-------------------------------------------------------------------------
+    // 进站 LANDING 卡：终止按钮替代【停泊（待落地）】（用户 2026-12-02）
+    //   原话：「在选择『降落』按钮并确认后，卡片变为包含『直接降落』和『指定机位』
+    //   和按钮『停泊（待落地）』，删掉『停泊（待落地）』，换为『停桨抛伞』。」
+    //   判据与【停泊】的「待落地」档互补（两点都调本函数），两侧不得同时在场/同时缺席。
+    //-------------------------------------------------------------------------
+
+    /// 阳性：本站进站 + LANDING + 未落地 + 载具在线 ⇒ 终止按钮接管这一格。
+    function test_inboundLandingTerminationVisible_trueWhileAirborneOnline() {
+        var t = _inboundTask(2, "LANDING", 3, 1, "LANDING")
+        verify(OpsCommon.isInbound(t, 1, {}), "夹具前提：这是本站进站卡")
+        verify(OpsCommon.inboundLandingTerminationVisible(t, 1, {}, false, true),
+               "未落地 + 载具在线 ⇒ 必须由终止按钮替代【停泊（待落地）】")
+    }
+
+    /// 落地后：仍然只给【停泊】（用户 2026-11-08：「已经降落，下边就是停泊了」）。
+    function test_inboundLandingTerminationVisible_falseAfterLanding() {
+        var t = _inboundTask(2, "LANDING", 3, 1, "LANDING")
+        verify(OpsCommon.inboundLandingTerminationVisible(t, 1, {}, true, true) === false,
+               "已落地 ⇒ 必须回退到【停泊】，不能再给终止入口（须是真 bool false）")
+    }
+
+    /// 失联：保留【停泊（无遥测）】的人工收尾入口；终止按钮的链路闸本来也不放行。
+    function test_inboundLandingTerminationVisible_falseWithoutTelemetry() {
+        var t = _inboundTask(2, "LANDING", 3, 1, "LANDING")
+        verify(OpsCommon.inboundLandingTerminationVisible(t, 1, {}, false, false) === false,
+               "载具不在线 ⇒ 保留【停泊（无遥测）】，不得把它也藏掉")
+    }
+
+    /// 出站 LANDING 卡（本站起飞、他站降落）不适用：它不是「降落机场」的卡片。
+    /// 这一格钉住 `inboundActionable` 的场地闸——删掉它，起飞站也会长出终止按钮。
+    function test_inboundLandingTerminationVisible_falseForOutboundLandingCard() {
+        var t = _inboundTask(2, "LANDING", 1, 99, "LANDING")
+        verify(OpsCommon.isInbound(t, 1, {}) === false)
+        verify(OpsCommon.inboundLandingTerminationVisible(t, 1, {}, false, true) === false,
+               "他站降落 ⇒ 本站不提供终止替代（那是出站卡，不是降落机场卡）")
+    }
+
+    /// 只替换 LANDING 那一档：IN_FLIGHT 卡上的终止按钮另有 `_inboundActionable && IN_FLIGHT`
+    /// 的入口，不走本函数（本函数为假 ⇒ 停泊按钮在 IN_FLIGHT 本来也不在场）。
+    function test_inboundLandingTerminationVisible_falseForInFlight() {
+        var t = _inboundTask(2, "IN_FLIGHT", 3, 1, "IN_FLIGHT", "2026-12-02 09:00:00")
+        verify(OpsCommon.inboundActionable(t, 1, {}), "夹具前提：已接引 ⇒ 进站动作闸为真")
+        verify(OpsCommon.inboundLandingTerminationVisible(t, 1, {}, false, true) === false,
+               "IN_FLIGHT ⇒ 本函数为假（它只负责 LANDING 卡上的替换）")
+    }
+
+    //-------------------------------------------------------------------------
+    // 飞行终止状态白名单 / LANDING 卡两颗按钮（2026-12-02 收敛）
+    //-------------------------------------------------------------------------
+
+    /// `OpsView` 三处状态闸共用本函数。删掉 LANDING ⇒ 本格红；状态集合分叉 ⇒ 本格红。
+    function test_flightTerminationStatusAllowed_threeStates() {
+        verify(OpsCommon.flightTerminationStatusAllowed("TAKEOFF"))
+        verify(OpsCommon.flightTerminationStatusAllowed("IN_FLIGHT"))
+        verify(OpsCommon.flightTerminationStatusAllowed("LANDING"))
+
+        var denied = ["READY", "SCHEDULED", "COMPLETED", "PARKED", "ABORTED", "CANCELED", "", undefined]
+        for (var i = 0; i < denied.length; i++) {
+            verify(OpsCommon.flightTerminationStatusAllowed(denied[i]) === false,
+                   "状态 " + String(denied[i]) + " 必须为真 bool false")
+        }
+    }
+
+    /// 进站卡：停泊/终止恰好一颗。四格覆盖 `(onGround, online)` 的全部组合。
+    function test_landingCardButtonVisibility_inboundComplement() {
+        var t = _inboundTask(2, "LANDING", 3, 1, "LANDING")
+        verify(OpsCommon.isInbound(t, 1, {}), "夹具前提：本站进站卡")
+
+        var airborne = OpsCommon.landingCardButtonVisibility(t, 1, {}, false, true)
+        verify(airborne.termination === true && airborne.park === false,
+               "在线未落地：终止接管，停泊必须消失")
+
+        var landed = OpsCommon.landingCardButtonVisibility(t, 1, {}, true, true)
+        verify(landed.park === true && landed.termination === false,
+               "已落地：停泊回来，终止必须让位")
+
+        var noTelemetry = OpsCommon.landingCardButtonVisibility(t, 1, {}, false, false)
+        verify(noTelemetry.park === true && noTelemetry.termination === false,
+               "无遥测：保留停泊（无遥测），终止不显示")
+    }
+
+    /// 出站卡：在线未落地两颗都不显示；落地后仍给停泊（多场地权限的操作员收尾）。
+    function test_landingCardButtonVisibility_outboundKeepsParkOnlyOnGround() {
+        var t = _inboundTask(2, "LANDING", 1, 99, "LANDING")
+        verify(OpsCommon.isInbound(t, 1, {}) === false, "夹具前提：出站卡")
+
+        var airborne = OpsCommon.landingCardButtonVisibility(t, 1, {}, false, true)
+        verify(airborne.park === false && airborne.termination === false,
+               "出站卡在线未落地：两颗都不显示（停泊没有价值，终止只给降落机场）")
+
+        var landed = OpsCommon.landingCardButtonVisibility(t, 1, {}, true, true)
+        verify(landed.park === true && landed.termination === false,
+               "出站卡落地后：仍给停泊（供同时具备两地权限的操作员收尾）")
+    }
+
+    /// 非 LANDING 卡不走这套收尾按钮（IN_FLIGHT 的终止入口另有分支）。
+    function test_landingCardButtonVisibility_nonLandingHasNoPark() {
+        var t = _inboundTask(2, "IN_FLIGHT", 3, 1, "IN_FLIGHT", "2026-12-02 09:00:00")
+        var v = OpsCommon.landingCardButtonVisibility(t, 1, {}, false, true)
+        verify(v.park === false && v.termination === false,
+               "非 LANDING 卡不走这套收尾按钮")
     }
 
     /// 监控员视图：待我签入同样进第 1 节（置顶节），且异常航班的位置不受影响。

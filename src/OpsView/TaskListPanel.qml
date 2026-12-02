@@ -88,6 +88,22 @@ ColumnLayout {
     // ⚠️ 绑定依赖穿过函数调用：该函数内部读视图的 `_resumeRevision`（1s 自增）⇒
     //    抑制期结束/异常状态变化会触发这里重估，不需要另开 Timer。
     property var    resumeAvailable: null
+    // 某架飞机是否配备降落伞（应急菜单「锁桨抛伞 / 锁桨坠机」的标签来源，用户 2026-12-01）。
+    // 由视图注入 `function(task) -> bool`；面板**两视图共用**，数据源由注入方决定：
+    //   · 监控员视图：③ `devices[].parachute_equipped`（`RomView._parachuteEquipped`）；
+    //   · 站点视图：`GET /api/uavs`（`OpsView._parachuteEquipped`，不轮询 ③）。
+    // **未注入或读不到 ⇒ 按 false（未配备）**：fail-closed —— 没有依据时不能承诺会抛伞。
+    property var    parachuteEquipped: null
+    // 「锁桨抛伞 / 锁桨坠机」当前是否可点（用户 2026-12-01：设备完好性 `111` 置灰、
+    // 变成 `100` 才允许）。由视图注入 `function(task) -> bool`，判据在视图侧：
+    //   · 监控员视图：`RomView._flightTerminationAvailable`（只收 IN_FLIGHT）；
+    //   · 站点视图：`OpsView._flightTerminationAvailable`（TAKEOFF / IN_FLIGHT / LANDING；
+    //     LANDING 是 2026-12-02 给降落机场签入后的卡片放开的）。
+    // 两者最终都落到 `OpsCommon.flightTerminationAllowed`。
+    // **未注入 ⇒ 恒置灰**（fail-closed）：没有完好性依据时，不能给操作员一个可点的
+    // "停机抛伞"入口。`enabled:` 里的 `=== true` 不能省 —— 注入函数返回 undefined 时
+    // QML 会把绑定当成"无值"、`enabled` 退回默认的 **true**（同 `resumeAvailable` 的坑）。
+    property var    flightTerminationAvailable: null
     // 站点视图的两个勾选框（「出站」/「进站」）。卡片**配色**要用它们：
     // 调用方传进来的 `tasks` 已经是 `OpsCommon.siteTasks(...)` 过滤+排序过的结果，
     // 而"这张卡属于哪一段"这件事在**面板里**必须重算一遍（拿不到段号）⇒ 得把同一个
@@ -211,12 +227,13 @@ ColumnLayout {
     // 监控员卡片上的「应急情况处理」菜单（用户 2026-11-06）。与同族信号一样**只抛动作名**，
     // 本文件不碰网络、不碰载具。
     // ⚠️ 动作名是**占位约定**，不是后端字段：`RESUME`（继续完成航线任务）/ `RETURN`（回航）/
-    //    `DIVERT`（备降）/ `EMERGENCY_LANDING`（迫降）。接线时由视图侧决定每个动作走哪条链路。
+    //    `DIVERT`（备降）/ `EMERGENCY_LANDING`（迫降）/ `FLIGHT_TERMINATION`（空中停止，
+    //    菜单标签按带伞/无伞显示「锁桨抛伞」或「锁桨坠机」）。接线时由视图侧决定每个动作走哪条链路。
     // 2026-11-07：`RESUME` 已接线（`POST /tasks/:id/resume` → 切 `AUTO_MISSION`，见
     // `RomView._onEmergencyAction`）；2026-11-08：`EMERGENCY_LANDING` 已接线（确认框 →
     // `POST /tasks/:id/disposition` → 写库成功后下发就地降落）；2026-11-09：`DIVERT` 已接线
     // （`RomView._onEmergencyAction` → `OpsDivertFlow`：查候选 → 选点 → 确认 → `POST /divert`
-    // → 上传备降航线）。四项动作现在都有出口，本文件仍只负责抛出动作名。
+    // → 上传备降航线）。五项动作现在都有出口，本文件仍只负责抛出动作名。
     // 置灰判据由视图经 `resumeAvailable` 注入——本文件不知道"异常状态"是什么。
     signal emergencyActionRequested(var task, string action)
 
@@ -233,6 +250,20 @@ ColumnLayout {
     // `EMERGENCY_LANDING_CMD`，上位机据此接管降落监控与落地后的收尾。本端**不再**提供
     // 任何关机按钮 —— 空中误按就是坠机，风险不可控（用户 2026-11-08 明确要求去掉）。
     signal emergencyRelandRequested(var task, real cardBottomY)
+
+    // 站点视图卡片上的「锁桨抛伞 / 锁桨坠机」（用户 2026-12-01：「把'停桨抛伞'的控制逻辑
+    // 复制到起飞控制界面」，并明确「沿用 qgc1 相同的逻辑和流程」）。
+    // 出现于四档卡：
+    //   · TAKEOFF 出站卡（【申请切出】）；
+    //   · IN_FLIGHT 出站卡（【签出】/【回航】；签出在途时是【取消】，按钮仍在场）；
+    //   · IN_FLIGHT 进站卡（【降落】/【切换多旋翼降落】，2026-12-02 追加）；
+    //   · LANDING 进站卡（在线且未落地，2026-12-02 追加）。
+    // 由本行的占位项推到卡片右缘。
+    // ‼️ 与同族信号一样**只抛信号**：确认框、写库（`POST /tasks/:id/terminate`）、下发
+    //    `MAV_CMD_DO_FLIGHTTERMINATION(185)` 全部在 `OpsView`，本文件不碰网络也不碰载具。
+    // 置灰判据（设备完好性只有 `100` 可点）与标签（带伞/无伞）同监控员视图：由视图经
+    // `flightTerminationAvailable` / `parachuteEquipped` 注入函数，本文件只消费。
+    signal flightTerminationRequested(var task, real cardBottomY)
 
     // 标题行（`headerText`）已删：用户 2026-09-29「可以把各部分的标题去掉，使用的都是
     // 专业培训的熟练人员」。
@@ -317,6 +348,11 @@ ColumnLayout {
                 }
                 readonly property bool _vtolFwd:  OpsCommon.isCruising(_uav ? _uav.vtolInFwdFlight : undefined)
                 readonly property bool _onGround: OpsCommon.isLandedOnGround(_uav ? _uav.flying : undefined)
+                // LANDING 卡的两颗收尾按钮一次算好：停泊/终止必须同源，避免两处各传一份
+                // 参数（实参顺序写反时只有一处会错，另一颗照旧 ⇒ 两颗同时出现/同时消失）。
+                readonly property var _landingButtons: OpsCommon.landingCardButtonVisibility(
+                    modelData, panel.mySiteId, panel.handoverById,
+                    _onGround, OpsCommon.hasLiveTelemetry(_uav))
                 // ── 加密上行灯点（规范 §3.1.1 节末「界面灯」，2026-11-24）──
                 // 本卡那架飞机的上行档；**只有一个灯点、没有文字**。多机**列表**里这是唯一
                 // 能一眼看到"每架各自什么档"的地方（状态栏那盏带字的灯只照选中任务；
@@ -832,6 +868,8 @@ ColumnLayout {
                             implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
                             width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
                             text: qsTr("起飞")
+                            // UI 测试（`TaskListPanelUITest`）用它辨认「起飞前卡片」这一态。
+                            objectName: "takeoffButton"
                             // 置灰时说明**差哪一条**：否则用户只看到灰按钮，不知道是要去停放页
                             // 推「航前检查通过」，还是飞机压根还没连上本地面站——两种处置完全不同。
                             ToolTip.visible: hovered && !enabled
@@ -885,6 +923,8 @@ ColumnLayout {
                             implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
                             width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
                             text: qsTr("申请切出")
+                            // UI 测试（`TaskListPanelUITest`）用它辨认「起飞段卡片」这一态。
+                            objectName: "requestCheckoutButton"
                             // 绿 = 正常业务主操作（同【起飞】/【签出】）。
                             background: Rectangle {
                                 color: parent.hovered ? Qt.darker(OpsCommon.BUTTON_PRIMARY_COLOR, 1.12)
@@ -921,6 +961,8 @@ ColumnLayout {
                             implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
                             width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
                             text: qsTr("签出")
+                            // UI 测试（`TaskListPanelUITest`）用它辨认「中段飞行卡片」这一态。
+                            objectName: "checkoutButton"
                             // 绿 = 正常业务主操作（用户 2026-11-07：「起飞后…『签出』设为绿色」）。
                             background: Rectangle {
                                 color: parent.hovered ? Qt.darker(OpsCommon.BUTTON_PRIMARY_COLOR, 1.12)
@@ -1263,28 +1305,32 @@ ColumnLayout {
                         }
                         Button {
                             id: parkBtn
+                            objectName: "siteParkButton"
                             font.pointSize: Qt.application.font.pointSize * ScreenTools.uiTextScaleFactor
-                            // 6.0-B 停泊门控：已落地可停泊；载具在线但未落地→置灰"停泊（待落地）"；
-                            // 失联/无载具→放行"停泊（无遥测）"；均不隐藏，供人工收尾。
+                            // LANDING 卡【停泊】门控（2026-12-02 收紧）：
+                            //   · 已确认落地（`_onGround`）→ 【停泊】；
+                            //   · 无遥测/载具不在 → 【停泊（无遥测）】人工收尾；
+                            //   · 在线且未落地 → **不显示**（用户 2026-12-02：「『停泊（待落地）』
+                            //     存在没有任何价值，只有确定飞机落地后，parked 才有意义」）。
+                            //     进站卡此刻由【锁桨抛伞 / 锁桨坠机】接管；出站卡此刻两颗都不显示。
                             // "已落地"＝`Vehicle::flying === false`，由加密心跳 EXT 的
                             // `landed_state == ON_GROUND` 驱动（原判据读库里的 `latest.landed` bit0）。
-                            // ‼️ 这一格**故意不**叠 `card._inboundActionable`：`LANDING` 只说明"已发降落
-                            //    指令"，而它是**两个视图、两类卡片**共用的状态。降落在**别站**、本站尚未
-                            //    签出的卡片（本站起飞→他站降落、`checkoutState !== "ACCEPTED"`）此刻也是
-                            //    `LANDING` ⇒ 它是**出站**卡，【停泊】本就该在；叠上进站闸会把它一并收掉。
+                            // ‼️ 这一格**故意不**叠 `card._inboundActionable`：`LANDING` 是**两类卡片**
+                            //    共用的状态；叠上进站闸会把出站 LANDING 卡的【停泊】一并收掉。
                             //    需求③约束的是"到站卡片"，不是"所有 LANDING 卡片"。
-                            // ⚠️ 对**到站本站**的 LANDING 卡片，本条与 `_inboundActionable` 天然一致
-                            //    （本站降落 ⇒ `landing_site_id === mySiteId` ⇒ 必进站），故不叠也不漏。
-                            visible: panel.showSiteActions && modelData.status === "LANDING"
+                            // ‼️ 停泊与终止的可见性由 `card._landingButtons` **一次算好**（同一个
+                            //    纯函数结果）：两处各传一份参数时，实参顺序写反只会错一处 ⇒
+                            //    "两颗都在/两颗都不在"。
+                            visible: panel.showSiteActions && card._landingButtons.park
                             enabled: card._onGround || !OpsCommon.hasLiveTelemetry(card._uav)
                             readonly property real baseWidth: Math.round(contentItem.implicitWidth + Math.round(24 * ScreenTools.uiTextScaleFactor))
                             readonly property real preferredWidth: Math.round(baseWidth * 1.5)
                             implicitWidth: actionFlow.useExtraWidth ? preferredWidth : baseWidth
                             implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
                             width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
-                            text: card._onGround ? qsTr("停泊")
-                                  : (OpsCommon.hasLiveTelemetry(card._uav)
-                                     ? qsTr("停泊（待落地）") : qsTr("停泊（无遥测）"))
+                            // 「待落地」这一档已删除（用户 2026-12-02：没有价值；只有确认
+                            // 落地后 parked 才有意义）。在线且未落地时本按钮不显示。
+                            text: card._onGround ? qsTr("停泊") : qsTr("停泊（无遥测）")
                             // 绿 = 正常业务主操作（2026-11-08 用户裁定：把【停泊】设为绿色）。
                             // 色值取 `OpsCommon.BUTTON_PRIMARY_COLOR`（与【起飞】/【签出】同一份）。
                             background: Rectangle {
@@ -1499,8 +1545,9 @@ ColumnLayout {
                             // ‼️ 本文件只发 `emergencyActionRequested`，不发任何数据库请求、不下发任何
                             //    MAVLink 指令。`RESUME` 的"写库 → 切 AUTO_MISSION"、`RETURN` 的
                             //    选点流程、`DIVERT` 的"选点 → 写库 → 上传备降航线"、
-                            //    `EMERGENCY_LANDING` 的"写库 → 就地降落"都在 `RomView` /
-                            //    `OpsReturnFlow` / `OpsDivertFlow` 里。四项动作均已接线；
+                            //    `EMERGENCY_LANDING` 的"写库 → 就地降落"、`FLIGHT_TERMINATION` 的
+                            //    "写库 → 飞行终止(185)"都在 `RomView` / `OpsReturnFlow` / `OpsDivertFlow` 里。
+                            //    五项动作均已接线；
                             //    视图侧的出口缺失会让按钮点了没反应，在应急处置里会被误读成
                             //    "指令已下发"——所以任何新增动作都必须同时给出视图侧出口。
                             visible: card._monitorHandoverVisible
@@ -1510,10 +1557,12 @@ ColumnLayout {
                             implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
                             width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
                             text: qsTr("应急情况处理")
+                            // UI 测试（`TaskListPanelUITest`）按 objectName 找按钮。
+                            objectName: "emergencyButton"
                             // 2026-11-07 用户裁定：应急处理入口 ⇒ **红**。
                             // 色值取 `OpsCommon.BUTTON_DANGER_COLOR`（与 `OpsDialogButton.qml` 同一份），白字 4.85:1。
-                            // ⚠️ 红的是**入口按钮**；菜单里的四项仍各自按处置性质着色
-                            //    （继续=中性蓝 / 回航黄 / 备降橙 / 迫降红），两者不冲突。
+                            // ⚠️ 红的是**入口按钮**；菜单里的各项仍各自按处置性质着色
+                            //    （继续=中性蓝 / 回航黄 / 备降橙 / 迫降红 / 空中停止红），两者不冲突。
                             background: Rectangle {
                                 color: emergencyBtn.hovered
                                        ? Qt.darker(OpsCommon.BUTTON_DANGER_COLOR, 1.12)
@@ -1540,6 +1589,8 @@ ColumnLayout {
                             // ⚠️ 行高/字号一律随 `ScreenTools.uiTextScaleFactor`，与右侧按钮同口径。
                             QGCMenu {
                                 id: emergencyMenu
+                                // UI 测试按 objectName 取菜单/菜单项（菜单未弹出时也在 QObject 树上）。
+                                objectName: "emergencyMenu"
                                 padding: Math.round(4 * ScreenTools.uiTextScaleFactor)
                                 // ‼️ `implicitWidth` 不能省：Basic 样式的 `Menu` 用
                                 //    `max(背景 implicitWidth, 内容 implicitWidth)` 定宽，而它的
@@ -1681,6 +1732,73 @@ ColumnLayout {
                                     }
                                     onTriggered: panel.emergencyActionRequested(modelData, "EMERGENCY_LANDING")
                                 }
+                                // ‼️ 与「迫降」之间有**一条分隔线**（用户 2026-12-01 明确要求）：
+                                //    它虽在同一菜单里，但语义是"放弃降落、就地终止飞行"，与
+                                //    迫降（仍有控制的降落）不是同一档，不能贴着排。
+                                QGCMenuSeparator {
+                                    contentItem: Rectangle {
+                                        implicitHeight: Math.max(1, Math.round(1 * ScreenTools.uiTextScaleFactor))
+                                        color: "#2f4463"
+                                    }
+                                }
+                                // 空中停止（飞行终止，用户 2026-12-01）。
+                                // 标签随**该机档案**的降落伞配置变化：带伞「锁桨抛伞」/ 无伞
+                                // 「锁桨坠机」。两者下发的都是同一条 `MAV_CMD_DO_FLIGHTTERMINATION(185)`，
+                                // 差别只在带伞时飞控会随之自动抛伞（见 OpsCommon.js 该常量注释）。
+                                // ⚠️ 本文件只抛动作名，不碰网络/载具；确认框、写库与发指令都在 `RomView`。
+                                QGCMenuItem {
+                                    id: flightTerminationItem
+                                    objectName: "emergencyFlightTerminationItem"
+                                    // `=== true` 不能省：注入函数返回 undefined（判据字段缺失）时，
+                                    // 裸 `? :` 会落到"坠机"，而这是**两个都真实存在**的文案——
+                                    // 判错的方向是"带伞的飞机显示坠机"（保守，但不是它该显示的字）。
+                                    text: (panel.parachuteEquipped
+                                           && panel.parachuteEquipped(modelData) === true)
+                                          ? qsTr("锁桨抛伞") : qsTr("锁桨坠机")
+                                    // 置灰判据（用户 2026-12-01）：设备完好性 `111`（完好）⇒ 不可点，
+                                    // 变成 `100`（危机）才放行。判据实现在视图侧，这里只消费。
+                                    // ‼️ 与 `resumeItem` 同一条 `=== true` 纪律：注入函数返回
+                                    //    undefined 时，`enabled:` 会把绑定当"无值"退回 **true**。
+                                    // ⚠️ `onTriggered` 不另加闸：Qt Quick Controls 的 MenuItem 在
+                                    //    `enabled: false` 时不会触发 clicked/triggered；且视图侧
+                                    //    `_beginFlightTerminationConfirm` / `_execFlightTermination`
+                                    //    都会重查同一条判据（菜单开着时状态可能变化）。
+                                    enabled: panel.flightTerminationAvailable
+                                             ? (panel.flightTerminationAvailable(modelData) === true)
+                                             : false
+                                    implicitHeight: Math.round(30 * ScreenTools.uiTextScaleFactor)
+                                    padding: 0
+                                    background: Rectangle {
+                                        // 禁用时不给 hover 底色：只剩"能点"这一种高亮，
+                                        // 灰字不会被一次鼠标划过"点亮"。
+                                        color: (flightTerminationItem.highlighted
+                                                && flightTerminationItem.enabled) ? "#4a2028" : "transparent"
+                                        radius: 3
+                                        Rectangle {
+                                            width: Math.round(3 * ScreenTools.uiTextScaleFactor)
+                                            height: parent.height - Math.round(10 * ScreenTools.uiTextScaleFactor)
+                                            radius: width / 2
+                                            anchors { left: parent.left; leftMargin: 5; verticalCenter: parent.verticalCenter }
+                                            // 禁用时色条压暗（与 `resumeItem` 同口径）：只灰字不灰条
+                                            // 会让人以为还能点。
+                                            color: flightTerminationItem.enabled ? "#ff3b3b" : "#7a2f35"
+                                        }
+                                    }
+                                    contentItem: Text {
+                                        text: flightTerminationItem.text
+                                        leftPadding: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                                        rightPadding: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                                        // 禁用态用与 `resumeItem` 同一个灰 `#5a6b83`：
+                                        // 菜单里"不可点"只有这一种颜色，两种灰会像两种状态。
+                                        color: !flightTerminationItem.enabled ? "#5a6b83"
+                                                                             : (flightTerminationItem.highlighted ? "#ffffff" : "#ff3b3b")
+                                        font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                                        font.bold: true
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                    onTriggered: panel.emergencyActionRequested(modelData, "FLIGHT_TERMINATION")
+                                }
                             }
                         }
                         // 撤回/拒绝（提出方或接收方在交接弹框内处理；此处提供撤回）
@@ -1707,6 +1825,113 @@ ColumnLayout {
                             // 字段名按各自接口的文档约定不同（任务上的用 `id`、pending 项用 `handover_id`），
                             // 写死一个名字就会在换源时静默变 `undefined`。
                             onClicked: panel.handoverCancelRequested(OpsCommon.handoverId(card._handover), modelData, panel.cardBottomYOf(card))
+                        }
+                        // 「锁桨抛伞 / 锁桨坠机」靠右（用户 2026-12-01：「按钮在任务卡片中靠右放置」）。
+                        // 做法与上面「应急情况处理」那颗的占位**同一套**（2026-11-06 的「靠右」方案）：
+                        // 夹在【撤回交接】与终止按钮之间的极薄占位，宽度吃掉本行剩余空间。
+                        // ‼️ 仍留在 `actionFlow` 这个 `Flow` 里（不另包 Row）：窄栏折行、不横向溢出
+                        //    这条底线是所有卡片按钮共用的（见 `actionFlow` 头注的 2026-10-08 事故）。
+                        Item {
+                            id: siteTermRightSpacer
+                            // ‼️ 必须参与 `actionFlow.useExtraWidth` 的行宽试算（同一个
+                            //    `preferredWidth` 契约，见 `actionFlow.preferredRowWidth`）——
+                            //    与 `emergencyRightSpacer` 同理由：不算它时，行宽恰好够放
+                            //    「前面的按钮 + 本按钮」也会判成"放得下" ⇒ 占位宽度算成负值 ⇒
+                            //    两颗按钮贴在一起。算进去后窄栏整行退回内容宽，占位重新变正。
+                            readonly property real preferredWidth: Math.round(24 * ScreenTools.uiTextScaleFactor)
+                            // 宽度 = 本行剩余空间：扣掉**所有排在它前面的可见兄弟项**、终止按钮自身、
+                            // 以及 (n+1) 条 `spacing`（n 项 ↔ 占位 ↔ 终止按钮；`Flow` 无尾部间距）。
+                            // `let`/`const` 与 `preferredRowWidth` 的写法同款。
+                            readonly property real desiredWidth: {
+                                let used = 0
+                                let count = 0
+                                const kids = actionFlow.children
+                                for (let i = 0; i < kids.length; ++i) {
+                                    const item = kids[i]
+                                    if (!item || item === siteTermRightSpacer || item === siteTermBtn) continue
+                                    if (!item.visible) continue
+                                    used += item.width
+                                    count++
+                                }
+                                return Math.floor(actionFlow.width - used - siteTermBtn.width
+                                                  - (count + 1) * actionFlow.spacing)
+                            }
+                            // ⚠️ `visible` **不能**依赖 `desiredWidth`：那会成绑定环
+                            //    （useExtraWidth → 按钮宽 → desiredWidth → visible →
+                            //    preferredRowWidth → useExtraWidth）。只跟终止按钮的可见性走。
+                            //    宽 ≤ 0 时靠 Flow 的两条 `spacing` 仍留出 ≥ 12px 间隔；
+                            //    连两条都放不下时 Flow 会把终止按钮折到下一行（不会误触）。
+                            visible: siteTermBtn.visible
+                            width: Math.max(0, desiredWidth)
+                            // ‼️ **不能是 0**：`Flow` 会整项跳过高度为 0 的子项（`emergencyRightSpacer`
+                            //    2026-11-07 离屏实测的同一个坑）。1px 不改变行高，但能让 Flow 算进本行。
+                            height: 1
+                        }
+                        // 空中停止（飞行终止，用户 2026-12-01 起在本视图提供）。
+                        // 标签随**该机档案**的降落伞配置变化：带伞「锁桨抛伞」/ 无伞「锁桨坠机」，
+                        // 两者下发同一条 `MAV_CMD_DO_FLIGHTTERMINATION(185)`（见 OpsCommon.js 该常量注释）。
+                        // ⚠️ 本文件只抛 `flightTerminationRequested`，不写库、不下发指令；确认框与
+                        //    写库/发指令在 `OpsView._beginFlightTerminationConfirm` / `_execFlightTermination`。
+                        Button {
+                            id: siteTermBtn
+                            objectName: "siteFlightTerminationButton"
+                            font.pointSize: Qt.application.font.pointSize * ScreenTools.uiTextScaleFactor
+                            // 出现条件（用户 2026-12-01 指定的两档 + 2026-12-02 追加的两档）：
+                            //   · TAKEOFF 出站卡 —— 即**卡片上出现【申请切出】**的那一态；
+                            //   · IN_FLIGHT 出站卡 —— 即**卡片上是【签出】/【回航】**的那一态；
+                            //   · IN_FLIGHT 进站卡 —— 降落机场**签入后**、卡片上是【降落】/
+                            //     【切换多旋翼降落】的那一态（判据与那两颗按钮同源：`_inboundActionable`）；
+                            //   · LANDING 进站卡 —— 已确认【降落】、尚未落地且载具在线的那一态；
+                            //     它与【停泊】**逐条互补**（同一个 `card._landingButtons` 结果，
+                            //     用户 2026-12-02：「删掉停泊（待落地），换为停桨抛伞」）。
+                            // ‼️ 前两档复用现有单点（`canRequestCheckout` / `card._inFlightOutbound`），
+                            //    第三档复用 `card._inboundActionable`；第四档复用
+                            //    `OpsCommon.landingCardButtonVisibility`（内部再调 `inboundActionable`）。
+                            //    入口可见性与卡片形态必须永远同源。
+                            visible: panel.showSiteActions
+                                     && (OpsCommon.canRequestCheckout(modelData, panel.mySiteId, panel.handoverById)
+                                         || card._inFlightOutbound
+                                         || (card._inboundActionable
+                                             && modelData.status === "IN_FLIGHT")
+                                         || card._landingButtons.termination)
+                            // `=== true` 不能省：注入函数返回 undefined（判据字段缺失）时，裸 `? :`
+                            // 会落到"坠机"，而这是**两个都真实存在**的文案（同菜单项的注释）。
+                            text: (panel.parachuteEquipped
+                                   && panel.parachuteEquipped(modelData) === true)
+                                  ? qsTr("锁桨抛伞") : qsTr("锁桨坠机")
+                            // 置灰判据（用户 2026-12-01，沿用监控员视图）：设备完好性 `111`（完好）
+                            // ⇒ 不可点，变成 `100`（危机）才放行。判据实现在视图侧
+                            // （`OpsView._flightTerminationAvailable`），这里只消费。
+                            // ‼️ 与菜单项同一条 `=== true` 纪律：注入函数返回 undefined 时，
+                            //    `enabled:` 会把绑定当"无值"退回 **true**。
+                            enabled: panel.flightTerminationAvailable
+                                     ? (panel.flightTerminationAvailable(modelData) === true)
+                                     : false
+                            readonly property real baseWidth: Math.round(contentItem.implicitWidth + Math.round(24 * ScreenTools.uiTextScaleFactor))
+                            readonly property real preferredWidth: Math.round(baseWidth * 1.5)
+                            implicitWidth: actionFlow.useExtraWidth ? preferredWidth : baseWidth
+                            implicitHeight: contentItem.implicitHeight + Math.round(8 * ScreenTools.uiTextScaleFactor)
+                            width: Math.min(implicitWidth, actionFlow.maxButtonWidth); height: implicitHeight; padding: 0
+                            // 红 = 应急/不可撤销（与【回航】同一档，`OpsCommon.BUTTON_DANGER_COLOR`）。
+                            background: Rectangle {
+                                color: siteTermBtn.hovered
+                                       ? Qt.darker(OpsCommon.BUTTON_DANGER_COLOR, 1.12)
+                                       : OpsCommon.BUTTON_DANGER_COLOR
+                                radius: 3
+                            }
+                            contentItem: Text {
+                                text: siteTermBtn.text
+                                color: OpsCommon.BUTTON_ON_COLOR
+                                font.pointSize: Qt.application.font.pointSize * ScreenTools.uiTextScaleFactor
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                            // 自绘 background 不会跟着 `enabled` 变灰 ⇒ 必须自己压暗
+                            // （与【起飞】/【申请切出】同一条做法）。
+                            opacity: enabled ? 1.0 : 0.45
+                            onClicked: panel.flightTerminationRequested(modelData, panel.cardBottomYOf(card))
                         }
                     }
                 }

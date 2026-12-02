@@ -174,6 +174,44 @@ OpsShell {
         return OpsCommon.matchDeviceToVehicle(task, vs)
     }
 
+    /// 任务对应无人机的降落伞配置（③ `devices[]` 的飞机字段，`table_uav` v47 列）。
+    /// 判据全在 `OpsCommon.parachuteEquippedFor`（纯函数、`tst_OpsCommon.qml` 有用例）：
+    /// 查不到/缺字段一律 false（fail-closed，按「未配备」处理）。
+    /// ‼️ 读 `romView._routeDevices` 顺带建立绑定依赖：③ 每轮轮询换引用 ⇒ 标签跟着刷新。
+    function _parachuteEquipped(task) {
+        return OpsCommon.parachuteEquippedFor(romView._routeDevices,
+                                              task ? task.device_id : 0)
+    }
+
+    /// 应急菜单「锁桨抛伞 / 锁桨坠机」当前是否可点（用户 2026-12-01）：
+    /// 与虚拟类 `015` 设备完好性绑定 —— **只有 `100`（危机）放行**；`111`（完好）/
+    /// `110`（无法评估）/未知一律置灰。
+    /// 判据本体在 `OpsCommon.flightTerminationAllowed`（纯函数、`tst_OpsCommon.qml` 有用例），
+    /// 这里只负责取数；任务在飞/载具在/链路在这三条前置与 `_beginFlightTerminationConfirm`
+    /// 同一份，不另写一套。
+    /// ‼️ `v.deviceStatus.integrityStatus` 是 Q_PROPERTY（NOTIFY `summaryChanged`），
+    ///    在绑定求值里读到它即登记依赖 ⇒ 完好性一变，菜单项跟着变灰/变亮，不用另开 Timer。
+    /// ‼️ 载具对象没有 `deviceStatus`、或它尚未收到 SUMMARY_V2 ⇒ 读到 `undefined`/`-1`，
+    ///    两次兜底都落到"不可点"（fail-closed）：宁可点不到，也不要在状态未知时放行。
+    function _flightTerminationAvailable(task) {
+        try {
+            // 上一次写库仍在途：置灰，避免二次确认落到 `_execFlightTermination` 的静默 return。
+            if (romView._terminationRequestPending) return false
+            var fresh = romView._freshTask(task)
+            if (!fresh) return false
+            if (fresh.status !== "IN_FLIGHT") return false
+            var v = romView._vehicleForTask(fresh)
+            if (!v) return false
+            if (romView._vehicleLinkLost(v)) return false
+            var ds = v.deviceStatus
+            var status = ds ? ds.integrityStatus : -1
+            return OpsCommon.flightTerminationAllowed(status)
+        } catch (e) {
+            console.warn("RomView._flightTerminationAvailable 判据异常:", e)
+            return false
+        }
+    }
+
     /// ‼️ 模式比较一律用 `Vehicle` 给出的模式名**属性**，不得写 `"Return"` / `"Hold"` 字面量：
     /// PX4 插件里的 `rtlFlightModeName = tr("Return")` 在中文界面会被翻译成「返航Return」。
     function _isAnomalyMode(v) {
@@ -489,7 +527,8 @@ OpsShell {
     /// 卡片上的「应急情况处理」菜单（用户 2026-11-06）。
     /// 2026-11-07：`RESUME` 与 `RETURN` 已接线；2026-11-08：`EMERGENCY_LANDING` 已接线；
     /// 2026-11-09：`DIVERT` 已接线（《备降选点-设计稿》§7）。
-    /// 四个动作都有真实链路；走到末尾的兜底分支只应出现在后端/前端菜单不同步的情况，
+    /// 2026-12-01：`FLIGHT_TERMINATION` 已接线（写库 → `MAV_CMD_DO_FLIGHTTERMINATION(185)`）。
+    /// 五个动作都有真实链路；走到末尾的兜底分支只应出现在后端/前端菜单不同步的情况，
     /// 届时明确告诉用户"尚未接入"，而不是假装下发成功。
     /// ⚠️ 各链路的差别：
     ///    · `RESUME`  → 确认框 → `POST /tasks/:id/resume` → 切 `AUTO_MISSION`。
@@ -499,6 +538,9 @@ OpsShell {
     ///      `POST /tasks/:id/divert` → 构造备降航线并上传。**同样不发 RTL**。
     ///    · `EMERGENCY_LANDING` → 确认框（红确认）→ `POST /tasks/:id/disposition` →
     ///      写库成功后下发 `MAV_CMD_NAV_LAND`（就地降落）。见 `_execEmergencyLanding`。
+    ///    · `FLIGHT_TERMINATION` → 确认框（红确认，按带伞/无伞显示不同后果）→
+    ///      `POST /tasks/:id/terminate` → 写库成功后下发 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    ///      见 `_execFlightTermination` / `_sendFlightTerminationCommand`。
     function _onEmergencyAction(task, action) {
         if (action === "RESUME") {
             romView._beginResumeConfirm(task)
@@ -520,11 +562,16 @@ OpsShell {
             romView._beginEmergencyLandingConfirm(task)
             return
         }
+        if (action === "FLIGHT_TERMINATION") {
+            romView._beginFlightTerminationConfirm(task)
+            return
+        }
         var labels = {
             "RESUME":            qsTr("继续完成航线任务"),
             "RETURN":            qsTr("回航"),
             "DIVERT":            qsTr("备降"),
-            "EMERGENCY_LANDING": qsTr("迫降")
+            "EMERGENCY_LANDING": qsTr("迫降"),
+            "FLIGHT_TERMINATION": qsTr("空中停止")
         }
         var label = labels[action] !== undefined ? labels[action] : action
         QGroundControl.showMessageDialog(romView,
@@ -766,6 +813,207 @@ OpsShell {
         }
         // 复用写库成功之后的那一段：同样的前提检查、同样的落点取法、同样的失败提示。
         romView._sendEmergencyLandingCommand(fresh)
+    }
+
+    //=========================================================================
+    // 空中停止（飞行终止，`MAV_CMD_DO_FLIGHTTERMINATION(185)`）：
+    // 确认框 → 先写库 → 再发「飞行终止」（用户 2026-12-01）
+    //=========================================================================
+    // 菜单标签随飞机档案的降落伞配置变化：带伞「锁桨抛伞」/ 无伞「锁桨坠机」；两者下发的
+    // 是同一条 185，差别只在带伞时飞控会随之自动抛伞（见 OpsCommon.js 该常量的注释）。
+    //
+    // 顺序与全项目同一条（RESUME / 迫降 / 回航 / 停泊）：
+    // **写库失败 ⇒ 一条飞控指令都不发**；写库成功而指令没发出 ⇒ 明确报「记录已写、指令未发出」。
+    // 本动作**不可撤销**：185 的语义是终止本次飞行、忽略遥控输入直到断电重启 ——
+    // 确认框必须先把这一点说清楚（见文件末 `flightTerminationConfirmDialog`）。
+
+    /// 待确认的任务（确认框打开期间非 null）。
+    property var _terminationPendingTask: null
+
+    /// 写库请求是否在途（防重复提交；超时后丢弃迟到的响应）。
+    property bool _terminationRequestPending: false
+
+    /// 写库请求代次。理由与 `_emergencyRequestSeq` 逐字相同：只判 pending 会让
+    /// 「第 1 次超时后重试」把迟到的 200 当成第 2 次的成功 ⇒ 发两次飞行终止。
+    property int _terminationRequestSeq: 0
+
+    /// 写库超时兜底（QML 的 XHR 没有 timeout，见 `resumeRequestTimer` 的注释）。
+    /// 超时**不自动重发**：写库可能已在服务端生效，且飞行终止不可撤销。
+    Timer {
+        id: terminationRequestTimer
+        interval: 10000; repeat: false
+        onTriggered: {
+            if (!romView._terminationRequestPending) return
+            romView._terminationRequestPending = false
+            romView._terminationRequestSeq++   // 作废这一代的迟到响应
+            QGroundControl.showMessageDialog(romView, qsTr("空中停止未确认"),
+                qsTr("请求超时：未收到服务器回应，飞行终止指令未下发。\n"
+                     + "数据库是否写入未能确认，请核对后再决定是否重试（重试会再写一条记录）。"))
+        }
+    }
+
+    /// 打开「空中停止」确认框。本函数**不写库、不发指令**：只把后果摆给用户看。
+    /// 前置只做**前提类**检查（任务仍在飞、载具可达、链路在）——**不预判**飞控结论；
+    /// PX4 侧没有滞空/高度闸（2026-12-02 裁定），本端也**不拿 `flying` 当闸**
+    /// （理由与 `_sendEmergencyLandingCommand` 里同款注释：旧载具未收到 EXTENDED_SYS_STATE
+    /// 时 `flying === false`，拿它当闸会吞掉一条本该发出的应急指令）。
+    function _beginFlightTerminationConfirm(task) {
+        var fresh = romView._freshTask(task)
+        if (!fresh) {
+            QGroundControl.showMessageDialog(romView, qsTr("无法执行空中停止"),
+                qsTr("该任务已不在当前任务列表中（可能已结束或被撤销），本次未生效。"))
+            return
+        }
+        if (fresh.status !== "IN_FLIGHT") {
+            // 界面不出现裸枚举：文案单点在 `OpsCommon.statusLabel`（与站点视图同款）。
+            QGroundControl.showMessageDialog(romView, qsTr("无法执行空中停止"),
+                qsTr("任务当前状态为 %1，只有飞行中的任务可以执行空中停止。\n"
+                     + "数据库与飞机均未做任何改动。")
+                    .arg(OpsCommon.statusLabel(fresh.status ? fresh.status : "")))
+            return
+        }
+        var v = romView._vehicleForTask(fresh)
+        if (!v) {
+            QGroundControl.showMessageDialog(romView, qsTr("无法执行空中停止"),
+                qsTr("未找到该任务（%1）对应无人机的连接，请检查现场链路。\n"
+                     + "数据库与飞机均未做任何改动。")
+                    .arg(fresh.uav_no ? fresh.uav_no : "—"))
+            return
+        }
+        if (romView._vehicleLinkLost(v)) {
+            QGroundControl.showMessageDialog(romView, qsTr("无法执行空中停止"),
+                qsTr("该无人机链路中断，无法下发飞行终止指令。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        // 设备完好性闸（用户 2026-12-01）：只有 `100`（危机）放行。菜单项本就是灰的，
+        // 但菜单可能已经开着而完好性在打开瞬间变化 ⇒ 这里重查一次，别让置灰规则被绕过。
+        if (!romView._flightTerminationAvailable(fresh)) {
+            var integrityText = v.deviceStatus ? v.deviceStatus.integrityText : qsTr("未知")
+            QGroundControl.showMessageDialog(romView, qsTr("无法执行空中停止"),
+                qsTr("当前设备完好性状态为「%1」，只有危机（100）状态才允许执行空中停止。\n"
+                     + "数据库与飞机均未做任何改动。").arg(integrityText))
+            return
+        }
+        romView._terminationPendingTask = fresh
+        flightTerminationConfirmDialog.open()
+    }
+
+    /// 确认框里「确认锁桨抛伞 / 锁桨坠机」：**先写库、写成功后才发 185**。
+    /// 失败语义沿用同族（`_execEmergencyLanding`）：4xx ⇒ 明确"未生效、未发"；
+    /// 超时/5xx ⇒ "结果未知、未发"；库已写而指令没发 ⇒ "记录已写、指令未发出"。
+    function _execFlightTermination() {
+        var task = romView._terminationPendingTask
+        romView._terminationPendingTask = null
+        if (!task) return
+        if (romView._terminationRequestPending) return
+
+        // 确认框开着的时候条件可能已经变化（任务结束、飞机掉线）⇒ 全部重查。
+        var fresh = romView._freshTask(task)
+        if (!fresh || fresh.status !== "IN_FLIGHT") {
+            QGroundControl.showMessageDialog(romView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间任务状态已变化，本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        var v = romView._vehicleForTask(fresh)
+        if (!v || romView._vehicleLinkLost(v)) {
+            QGroundControl.showMessageDialog(romView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间无人机链路中断，本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        // 设备完好性闸（用户 2026-12-01）：确认框开着时完好性可能已离开「危机」，
+        // 此时按"条件已变化"取消 —— 与菜单置灰同一份判据（`_flightTerminationAvailable`）。
+        if (!romView._flightTerminationAvailable(fresh)) {
+            QGroundControl.showMessageDialog(romView, qsTr("空中停止已取消"),
+                qsTr("等待确认期间设备完好性状态已变化（不再是危机 100），本次未生效。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+
+        // 坐标必填：185 本身不用坐标，但后端要用它生成**紧急处理记录**（事件行 lat/lon 是
+        // 善后定位落点的初值；缺失或 0,0 一律回 400，见 `/tasks/:id/terminate`）。
+        // 取不到就**不写库、不发指令**——与服务端同一条口径，别让操作员点完才发现什么都没做。
+        var lat = v.coordinate ? v.coordinate.latitude : NaN
+        var lon = v.coordinate ? v.coordinate.longitude : NaN
+        if (!OpsCommon.isValidWaypoint(lat, lon)) {
+            QGroundControl.showMessageDialog(romView, qsTr("空中停止已取消"),
+                qsTr("未取到飞机当前位置，无法生成紧急处理记录。\n"
+                     + "数据库与飞机均未做任何改动。"))
+            return
+        }
+        var body = {
+            reason: romView._parachuteEquipped(fresh)
+                    ? qsTr("监控员在飞行监控界面确认空中停止（锁桨抛伞）")
+                    : qsTr("监控员在飞行监控界面确认空中停止（锁桨坠机）"),
+            source: "qgc",
+            lat: lat,
+            lon: lon
+        }
+        var seq = ++romView._terminationRequestSeq
+        romView._terminationRequestPending = true
+        terminationRequestTimer.restart()
+        romView._post("/api/tasks/" + fresh.task_id + "/terminate", body, function(status, data) {
+            // 超时兜底已经向用户报过"未确认、指令未下发" ⇒ 迟到的响应一律丢弃。
+            if (seq !== romView._terminationRequestSeq) return
+            romView._terminationRequestPending = false
+            terminationRequestTimer.stop()
+            if (status === 0) {
+                QGroundControl.showMessageDialog(romView, qsTr("空中停止未确认"),
+                    qsTr("与服务器的通信中断，无法确认写库结果，飞行终止指令未下发。\n"
+                         + "请先确认飞机状态，再决定是否重试（重试会再写一条记录）。"))
+                console.warn("RomView 空中停止无响应（status 0）")
+                return
+            }
+            // 成功 = 200 **且**回执明确说这是 FLIGHT_TERMINATION（中间层 200 HTML 页同样不可信）。
+            if (status !== 200 || !data || data.status !== "FLIGHT_TERMINATION") {
+                if (status >= 400 && status < 500) {
+                    QGroundControl.showMessageDialog(romView, qsTr("空中停止未生效"),
+                        ((data && (data.error || data.reason)) || ("HTTP " + status))
+                        + qsTr("\n本次未生效，飞行终止指令未发出。"))
+                } else {
+                    QGroundControl.showMessageDialog(romView, qsTr("空中停止未确认"),
+                        qsTr("服务器未确认操作记录已写入（HTTP %1），飞行终止指令未下发。\n"
+                             + "数据库是否写入未能确认，请核对后决定是否重试（重试会再写一条记录）。")
+                            .arg(status))
+                }
+                console.warn("RomView 空中停止写库失败:", status, JSON.stringify(data))
+                return
+            }
+            // ---- 库已写：从这里开始，失败一律报「记录已写、指令未发出」----
+            romView._sendFlightTerminationCommand(fresh)
+        })
+    }
+
+    /// 写库成功之后才走到这里：下发 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    ///
+    /// ‼️ `param1 = 1` **必须**：规范规定 > 0.5 才触发终止，传 0 飞控回 DENIED、什么都不做
+    ///    （见 `OpsCommon.js` 该常量的注释）。其余参数为空，传 0。
+    /// ‼️ `showError = true`：飞控的 ACK 错误（如未解锁 DENIED）会以应用消息告知操作员，
+    ///    不能吞掉；但本端**不把它当成"没发出去"**：命令确实已交给链路。
+    function _sendFlightTerminationCommand(fresh) {
+        var live = romView._vehicleForTask(fresh)
+        if (!live) {
+            QGroundControl.showMessageDialog(romView, qsTr("记录已写、指令未发出"),
+                qsTr("未找到该任务无人机（deviceID %1）的连接。\n"
+                     + "紧急处理记录与操作日志已写入数据库；链路恢复后请重新执行本菜单。")
+                    .arg(fresh && fresh.device_id ? fresh.device_id : "—"))
+            return
+        }
+        if (romView._vehicleLinkLost(live)) {
+            QGroundControl.showMessageDialog(romView, qsTr("记录已写、指令未发出"),
+                qsTr("链路中断，飞行终止指令未下发。\n"
+                     + "紧急处理记录与操作日志已写入数据库；链路恢复后请重新执行本菜单。"))
+            return
+        }
+        live.sendCommand(1, OpsCommon.MAV_CMD_DO_FLIGHTTERMINATION, true,
+                         1, 0, 0, 0, 0, 0, 0)
+        romView._poll()
+        // 成功路径**不弹框**（同迫降）：确认框已经点过一次；操作员看到的反馈是飞机行为。
+        // ⚠️ 185 的 ACK 不回到**本函数的回调**（sendCommand 没有回调），但失败不是静默的：
+        //    `showError=true` 会把 DENIED/FAILED 以应用消息告知操作员（`MavCommandQueue`
+        //    的 `showCommandAckError`）；本端不重复弹框。
     }
 
     /// 打开 RESUME 确认框（§5.1「确认框」：先弹框、不直接发指令）。
@@ -1155,10 +1403,18 @@ OpsShell {
                     // 「继续完成航线任务」的置灰判据（异常派生状态 / 模式 / 链路 / disposition）。
                     // 注入函数而不是值：面板只消费，判据唯一实现在本视图（`_resumeAvailable`）。
                     resumeAvailable: romView._resumeAvailable
-                    // 「应急情况处理」菜单的四项（用户 2026-11-06）。截至 2026-11-09 **四项全部
-                    // 已接线**：`RESUME`（确认框 → 写库 → 切 AUTO_MISSION）、`RETURN` / `DIVERT`
-                    // （选点流程 → 写库 → 构造并上传航线）、`EMERGENCY_LANDING`（红确认 → 写库 →
-                    // 下发 NAV_LAND）。分支说明见 `_onEmergencyAction` 的文档注释。
+                    // 应急菜单「锁桨抛伞 / 锁桨坠机」的标签判据（用户 2026-12-01）：
+                    // 同一条注入模式（函数、不是值），数据来自 ③ devices[].parachute_equipped。
+                    parachuteEquipped: romView._parachuteEquipped
+                    // 「锁桨抛伞 / 锁桨坠机」的置灰判据（用户 2026-12-01）：只有设备完好性
+                    // `100`（危机）才可点。同样注入函数、判据唯一实现在本视图
+                    // （`_flightTerminationAvailable`），面板只消费。
+                    flightTerminationAvailable: romView._flightTerminationAvailable
+                    // 「应急情况处理」菜单的五项（用户 2026-11-06；2026-12-01 增第五项）。截至
+                    // 2026-12-01 **五项全部已接线**：`RESUME`（确认框 → 写库 → 切 AUTO_MISSION）、
+                    // `RETURN` / `DIVERT`（选点流程 → 写库 → 构造并上传航线）、`EMERGENCY_LANDING`
+                    // （红确认 → 写库 → 下发 NAV_LAND）、`FLIGHT_TERMINATION`（红确认 → 写库 →
+                    // 下发 185）。分支说明见 `_onEmergencyAction` 的文档注释。
                     onEmergencyActionRequested: function(task, action) {
                         romView._onEmergencyAction(task, action)
                     }
@@ -1359,6 +1615,80 @@ OpsShell {
                     onClicked: {
                         emergencyLandingConfirmDialog.close()
                         romView._execEmergencyLanding()
+                    }
+                }
+            }
+        }
+    }
+
+    //-------------------------------------------------------------------------
+    // 「空中停止」确认框（飞行终止，用户 2026-12-01）
+    //-------------------------------------------------------------------------
+    // 菜单项叫「锁桨抛伞」/「锁桨坠机」；两者下发的都是 `MAV_CMD_DO_FLIGHTTERMINATION(185)`。
+    // 版式与 `emergencyLandingConfirmDialog` 同款；确认按钮**红**（不可撤销的应急处理），
+    // 正文必须写明后果——**且按带伞/无伞分开说**：无伞时是坠机，不能沿用"会抛伞"的措辞。
+    // ⚠️ 定位同样不贴卡片（菜单信号不带坐标）：垂直居中。
+    OpsDialog {
+        id: flightTerminationConfirmDialog
+        parent: romView
+        width: OpsCommon.panelDialogWidth(romView.rightPanelWidth, romView.width, romView.dialogLeftGap, romView.dialogRightGap)
+        x: OpsCommon.panelDialogX(romView.rightPanelWidth, romView.width, romView.dialogLeftGap)
+        y: (romView.height - height) / 2
+        modal: true
+        property bool _parachute: romView._terminationPendingTask
+                                 ? romView._parachuteEquipped(romView._terminationPendingTask) : false
+        title: flightTerminationConfirmDialog._parachute ? qsTr("确认锁桨抛伞") : qsTr("确认锁桨坠机")
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                color: "#e6edf7"; font.pixelSize: Math.round(13 * ScreenTools.uiTextScaleFactor)
+                wrapMode: Text.Wrap
+                text: {
+                    var t = romView._terminationPendingTask
+                    if (!t) return ""
+                    return qsTr("飞行任务：%1\n无人机：%2")
+                        .arg(t.task_no ? t.task_no : "—")
+                        .arg(t.uav_no ? t.uav_no : "—")
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                // 亮琥珀 `#ffc107` —— 深绿底 `#0f2f2c` 上 8.80:1（`OpsDialog.qml` 文件头的实算表）。
+                color: "#ffc107"; font.pixelSize: Math.round(12 * ScreenTools.uiTextScaleFactor)
+                wrapMode: Text.Wrap
+                // 三条必须让操作员看到：① 先写库再发指令；② 带伞/无伞各自的物理后果；
+                // ③ 不可撤销（飞控忽略遥控输入直到断电重启）。
+                text: {
+                    var head = qsTr("确认后将生成一条紧急处理记录并写入操作日志，写库成功后才向飞机下发「空中停止」（飞行终止）指令：")
+                    var tail = qsTr("\n本操作不可撤销，飞控会忽略遥控等输入直到断电重启。")
+                    if (flightTerminationConfirmDialog._parachute) {
+                        return head + qsTr("立即停止电机，并自动抛出降落伞。飞机将失去全部动力。") + tail
+                    }
+                    return head + qsTr("立即停止电机。本机未配备降落伞，飞机将失去动力直接坠落（坠机）。") + tail
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                layoutDirection: Qt.RightToLeft
+                spacing: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                // 白 = 取消（不改变任何状态）
+                OpsDialogButton {
+                    text: qsTr("取消")
+                    kind: "cancel"
+                    width: Math.min(implicitWidth, parent.width)
+                    onClicked: { romView._terminationPendingTask = null; flightTerminationConfirmDialog.close() }
+                }
+                // 红 = 执行空中停止（不可撤销的应急处理）
+                OpsDialogButton {
+                    text: flightTerminationConfirmDialog._parachute ? qsTr("确认锁桨抛伞") : qsTr("确认锁桨坠机")
+                    kind: "danger"
+                    width: Math.min(implicitWidth, parent.width)
+                    onClicked: {
+                        flightTerminationConfirmDialog.close()
+                        romView._execFlightTermination()
                     }
                 }
             }

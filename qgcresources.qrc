@@ -34,6 +34,7 @@
         <file alias="device_icons/012-optical_flow.svg">resources/device_icons/012-optical_flow.svg</file>
         <file alias="device_icons/013-vision.svg">resources/device_icons/013-vision.svg</file>
         <file alias="device_icons/014-parachute.svg">resources/device_icons/014-parachute.svg</file>
+        <file alias="device_icons/015-device_integrity.svg">resources/device_icons/015-device_integrity.svg</file>
         <file alias="device_icons/100-comm_link.svg">resources/device_icons/100-comm_link.svg</file>
         <file alias="device_icons/101-gimbal.svg">resources/device_icons/101-gimbal.svg</file>
         <file alias="device_icons/102-camera.svg">resources/device_icons/102-camera.svg</file>

@@ -17,7 +17,9 @@ QGC_LOGGING_CATEGORY(DeviceStatusManagerLog, "Vehicle.DeviceStatus")
 
 namespace {
 
-constexpr int kSummaryPayloadLen = 23;
+constexpr int kSummaryV1Len = 23;  // type=0：29 类 × 3 bit = 11 B 位图
+constexpr int kSummaryV2Len = 24;  // type=2：30 类 × 3 bit = 12 B 位图（含虚拟类 015）
+constexpr int kVirtualClassBit = 29;
 constexpr int kRespHeaderLen = 15;
 constexpr int kPayloadLen = 227;
 constexpr quint8 kInstanceAll = 0xFF;
@@ -93,14 +95,15 @@ DeviceStatusManager::DeviceStatusManager(Vehicle* vehicle, QObject* parent) : QO
             entry.category = obj.value(QStringLiteral("category")).toString();
             entry.bit = obj.value(QStringLiteral("bit")).toInt(-1);
             entry.maxInstances = obj.value(QStringLiteral("max_instances")).toInt(1);
+            entry.virtualDevice = obj.value(QStringLiteral("virtual")).toBool(false);
             if ((entry.code > 0) && (entry.bit >= 0)) {
                 _catalog.append(entry);
             }
         }
         std::sort(_catalog.begin(), _catalog.end(),
                   [](const CatalogEntry& a, const CatalogEntry& b) { return a.bit < b.bit; });
-        if (_catalog.size() != 29) {
-            qCWarning(DeviceStatusManagerLog) << "device_catalog.json has" << _catalog.size() << "entries, expected 29";
+        if (_catalog.size() != 30) {
+            qCWarning(DeviceStatusManagerLog) << "device_catalog.json has" << _catalog.size() << "entries, expected 30";
         }
     }
 
@@ -123,17 +126,42 @@ DeviceStatusManager::~DeviceStatusManager() = default;
 
 bool DeviceStatusManager::parseSummary(const uint8_t* payload, int payloadLen, Summary* out)
 {
-    if ((payload == nullptr) || (out == nullptr) || (payloadLen < kSummaryPayloadLen)) {
+    if ((payload == nullptr) || (out == nullptr) || (payloadLen <= 0)) {
         return false;
     }
-    if (payload[0] != 0) {
-        return false;  // CLASS_SNAPSHOT（type=1）属 v1.1，v1 不解码（03 §3.1）
+
+    // 两种类型位图长度不同，manifest 之后的字段整体错开 1 B（03 §3.2 / §3.2.1）。
+    // ‼️ 先校验后写字段：返回 false 时调用方的 `Summary` 保持原值（单测会复用同一个对象）。
+    int devStatusLen = 0;
+    int manifestOffset = 0;
+    int requiredLen = 0;
+    bool isV2 = false;
+    switch (payload[0]) {
+        case 0:  // SUMMARY：29 类
+            devStatusLen = 11;
+            manifestOffset = 12;
+            requiredLen = kSummaryV1Len;
+            break;
+        case 2:  // SUMMARY_V2：30 类（第 30 类＝虚拟类 015）
+            devStatusLen = 12;
+            manifestOffset = 13;
+            requiredLen = kSummaryV2Len;
+            isV2 = true;
+            break;
+        default:
+            return false;  // CLASS_SNAPSHOT（type=1）属 v1.1，v1 不解码（03 §3.1）
     }
-    out->devStatus = QByteArray(reinterpret_cast<const char*>(payload + 1), 11);
-    out->manifestVersion = leU32(payload + 12);
-    out->timestampMs = leU32(payload + 16);
-    out->seq = leU16(payload + 20);
-    out->flags = payload[22];
+
+    if (payloadLen < requiredLen) {
+        return false;
+    }
+
+    out->isV2 = isV2;
+    out->devStatus = QByteArray(reinterpret_cast<const char*>(payload + 1), devStatusLen);
+    out->manifestVersion = leU32(payload + manifestOffset);
+    out->timestampMs = leU32(payload + manifestOffset + 4);
+    out->seq = leU16(payload + manifestOffset + 8);
+    out->flags = payload[manifestOffset + 10];
     return true;
 }
 
@@ -211,11 +239,27 @@ int DeviceStatusManager::classStatusFromBitmap(const QByteArray& devStatus, int 
 QString DeviceStatusManager::statusText(int code, int status) const
 {
     status = normalizeStatus(status);
+
+    const CatalogEntry* entry = _catalogEntry(code);
+    if (entry && entry->virtualDevice) {
+        // 虚拟类只有设备完好性语义，不能套「正常/失效」的通用措辞；0 在有效清单下不出现，
+        // 真收到（清单无效/V1 帧）只能按未知处理，不得显示「未安装」（01 §6.4）。
+        switch (status) {
+            case 7:
+                return QStringLiteral("完好");
+            case 1:
+                return QStringLiteral("危机");
+            case 3:
+                return QStringLiteral("无法评估");
+            default:
+                return QStringLiteral("未知");
+        }
+    }
+
     if (status == 0) {
         return QStringLiteral("未安装");
     }
 
-    const CatalogEntry* entry = _catalogEntry(code);
     const bool capacityClass = entry && (entry->category == QLatin1String("C"));
     if (capacityClass) {
         switch (status) {
@@ -263,6 +307,29 @@ QString DeviceStatusManager::statusLevel(int code, int status)
     }
 }
 
+int DeviceStatusManager::integrityStatus() const
+{
+    // 只收到 type=0 / 概要过期 / 没收到：无法判断，返回 -1（未知）。
+    // 11 B 位图没有 bit29 的第 3 位，按 000 读会得出「未安装」——正是要避免的误读。
+    if (!_haveSummary || !_haveV2 || summaryStale()) {
+        return -1;
+    }
+    const int status = classStatusFromBitmap(_devStatus, kVirtualClassBit);
+    return (status == 0) ? -1 : status;  // 有效清单下不输出 000；真收到按未知
+}
+
+QString DeviceStatusManager::integrityText() const
+{
+    const int status = integrityStatus();
+    return (status < 0) ? QStringLiteral("未知") : statusText(15, status);
+}
+
+QString DeviceStatusManager::integrityLevel() const
+{
+    const int status = integrityStatus();
+    return (status < 0) ? QStringLiteral("off") : statusLevel(15, status);
+}
+
 const DeviceStatusManager::CatalogEntry* DeviceStatusManager::_catalogEntry(int code) const
 {
     for (const CatalogEntry& entry : _catalog) {
@@ -285,6 +352,10 @@ QVariantList DeviceStatusManager::devices() const
     }
 
     for (const CatalogEntry& entry : _catalog) {
+        if (entry.virtualDevice) {
+            continue;  // 虚拟类无实例/无查询入口；完好性单独经 integrity* 属性给状态条与应急判据
+        }
+
         const int status = classStatusFromBitmap(_devStatus, entry.bit);
         if (status == 0) {
             continue;  // 未安装隐藏（01 §6.5）
@@ -377,12 +448,28 @@ void DeviceStatusManager::handleNotify(const mavlink_message_t& message)
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const bool first = !_haveSummary;
-    const bool restart = !first && (summary.flags & kFlagFullSnapshot) && (summary.seq == 1);
+    // 同一快照的配对帧（PX4 先发 type=0、紧接着发 type=2，两帧 notify_seq 相同）。
+    // 用来把「配对的另一帧」与「真正的重启（seq 从高位跳回 1）」区分开：
+    // 若只看 FULL_SNAPSHOT + seq==1，V2 之后迟到的配对 V1 会被误判成重启。
+    const bool sameSnapshotSeq = !first && (summary.seq == _lastSeq);
+    const bool restart = !first && !sameSnapshotSeq && (summary.flags & kFlagFullSnapshot) && (summary.seq == 1);
     const bool manifestChanged = !first && (summary.manifestVersion != _manifestVersion);
-    const bool bitmapChanged = first || (summary.devStatus != _devStatus);
 
-    if (!first && !restart && (summary.seq != static_cast<quint16>(_lastSeq + 1))) {
-        // 丢帧只影响「变化事件」的及时性，状态仍由当前帧表达；不告警到界面（03 §3.5）。
+    // 过渡期 PX4 双发同一快照（同一 notify_seq，且 **V1 在前、V2 在后**，见
+    // `DEVICE_NOTIFY.hpp`）。若已按 V2 的 12 B 位图工作，type=0 不得把位图降回 11 B
+    // —— 那会让虚拟类 015 从 111/100 变成「未知」。
+    // ‼️ 不能对 V1 加 `seq == _lastSeq` 判据：V1 先到，此时 _lastSeq 还是上一帧的，
+    //    加了会让每一轮配对 V1 都被当成新状态、出现降级闪烁。
+    // 清单变化/重启时例外：新清单必须以随后到达的 V2 为准。
+    const bool staleV1 = !first && !summary.isV2 && _haveV2 && !manifestChanged && !restart;
+    const bool bitmapChanged = first || (!staleV1 && (summary.devStatus != _devStatus));
+
+    // 双发两帧 seq 相同（V1→V2），同一快照不算缺口。本实现只有一个 `_lastSeq`，
+    // 它依赖「双发同 seq」这一**过渡期发送约定**。
+    // ‼️ 规范（03 §3.2.1）**要求**按 notify_type 独立计序；PX4 一旦照做，两条计数流
+    //    会交错，必须把 `_lastSeq` 改为按类型分列，否则会持续误报缺口。
+    if (!first && !restart && (summary.seq != _lastSeq) && (summary.seq != static_cast<quint16>(_lastSeq + 1))) {
+        // 丢帧只影响「变化事件」的及时性，状态仍由当前帧表达；不告警到界面。
         qCDebug(DeviceStatusManagerLog) << "SUMMARY seq gap" << _lastSeq << "->" << summary.seq;
     }
     if (restart) {
@@ -398,11 +485,20 @@ void DeviceStatusManager::handleNotify(const mavlink_message_t& message)
     }
 
     _haveSummary = true;
-    _devStatus = summary.devStatus;
+    if (!staleV1) {
+        _devStatus = summary.devStatus;
+        _haveV2 = summary.isV2;
+        // ‼️ 只有**被采纳**的帧才刷新「概要年龄」：位图没变的 V2 心跳也刷新（它证明
+        //    V2 仍在发）；配对的陈旧 V1（`staleV1`）**不**刷新。
+        //    若陈旧 V1 也刷新，一旦 V2 停发（固件回退/配置变更），年龄永远回到 0
+        //    ⇒ `summaryStale()` 永不成立 ⇒ 完好性被冻结在最后一次 V2 的取值，
+        //    状态条与应急按钮都会撒谎。
+        //    过期后 `integrityStatus()` 返回 -1（未知），按钮 fail-closed 置灰。
+        _lastSummaryMs = nowMs;
+        _summaryAgeSec = 0;
+    }
     _manifestVersion = summary.manifestVersion;
     _lastSeq = summary.seq;
-    _lastSummaryMs = nowMs;
-    _summaryAgeSec = 0;
 
     emit summaryChanged();
 
@@ -685,7 +781,7 @@ void DeviceStatusManager::refreshAll()
         return;
     }
     for (const CatalogEntry& entry : _catalog) {
-        if (classStatusFromBitmap(_devStatus, entry.bit) != 0) {
+        if (!entry.virtualDevice && (classStatusFromBitmap(_devStatus, entry.bit) != 0)) {
             _enqueueQuery(entry.code);
         }
     }
@@ -700,7 +796,7 @@ void DeviceStatusManager::_scheduleKeyClassQueries()
 {
     for (const int code : kKeyClasses) {
         const CatalogEntry* entry = _catalogEntry(code);
-        if (entry && (classStatusFromBitmap(_devStatus, entry->bit) != 0)) {
+        if (entry && !entry->virtualDevice && (classStatusFromBitmap(_devStatus, entry->bit) != 0)) {
             _enqueueQuery(code);
         }
     }
@@ -723,10 +819,28 @@ void DeviceStatusManager::trackActiveQueryForTest(int code, quint16 queryId, int
     _activeQueries.insert(queryId, active);
 }
 
+void DeviceStatusManager::setSummaryAgeForTest(int seconds)
+{
+    if (seconds < 0) {
+        seconds = 0;
+    }
+    _lastSummaryMs = QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(seconds) * 1000;
+    _uiTick();
+}
+
+void DeviceStatusManager::tickSummaryAgeForTest()
+{
+    _uiTick();
+}
+
 void DeviceStatusManager::_enqueueQuery(int code, int delayMs)
 {
+    const CatalogEntry* entry = _catalogEntry(code);
+    if (entry && entry->virtualDevice) {
+        return;  // 虚拟类 015 没有实例/记录，不发 80011（PX4 会回 result=1）
+    }
     if (!classLayout(code, nullptr, nullptr)) {
-        return;  // 29 类之外不查（PX4 会回 result=1）
+        return;  // 没有 80012 记录布局的类别不查（含虚拟类 015；PX4 会回 result=1）
     }
     if (_queryQueue.contains(code)) {
         return;

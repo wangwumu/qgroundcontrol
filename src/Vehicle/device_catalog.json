@@ -440,6 +440,22 @@
       "health_component": "",
       "health_usable": false,
       "capacity_default": ""
+    },
+    {
+      "code": "015",
+      "key": "device_integrity",
+      "name_zh": "设备完好性",
+      "name_en": "Device Integrity",
+      "group": "核心",
+      "category": "H",
+      "bit": 29,
+      "max_instances": 0,
+      "interface": "—",
+      "sys_has": "",
+      "health_component": "",
+      "health_usable": false,
+      "capacity_default": "",
+      "virtual": true
     }
   ]
 }

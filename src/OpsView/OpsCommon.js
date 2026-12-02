@@ -1053,6 +1053,53 @@ function inboundActionable(task, mySiteId, handoverById) {
            || (task.status === "IN_FLIGHT" && landingAccepted(task))
 }
 
+/// 进站（降落机场）LANDING 卡：飞行终止按钮是否**替代**【停泊（待落地）】。
+///
+/// 用户 2026-12-02 裁定：「在选择『降落』按钮并确认后，卡片变为包含『直接降落』和
+/// 『指定机位』和按钮『停泊（待落地）』，删掉『停泊（待落地）』，换为『停桨抛伞』。」
+/// 控制逻辑与起飞/航线管理员卡上的终止按钮完全相同（同一确认框、同一写库、同一 185）。
+///
+/// 判据与【停泊】**逐条互补**：`TaskListPanel` 的停泊/终止两处 `visible` 都读
+/// `landingCardButtonVisibility` 的**同一个结果**，避免出现「两颗都显示」或「两颗都不显示」：
+///   · 本站进站卡（`inboundActionable`）且任务 `LANDING`；
+///   · **尚未落地**（`onGround !== true`）——落地后仍是【停泊】（2026-11-08 裁定：
+///     落地后只剩停泊这个 DB 收尾动作）；
+///   · **载具在线**（`vehicleOnline === true`）——失联时保留【停泊（无遥测）】这个人工作业
+///     入口；终止按钮的 `enabled` 本身也要求链路未断，所以这里隐藏不会少给一个可用入口。
+/// ⚠️ 出站 LANDING 卡（本站起飞、他站降落、尚未签出）不适用：那不是「降落机场」的卡片，
+///    用户 2026-12-02 只点名降落机场；那种卡片不出现终止替代（停泊按下面的新口径另行处理）。
+function inboundLandingTerminationVisible(task, mySiteId, handoverById, onGround, vehicleOnline) {
+    if (!inboundActionable(task, mySiteId, handoverById)) return false
+    if (!task || task.status !== "LANDING") return false
+    return onGround !== true && vehicleOnline === true
+}
+
+/// 「空中停止（飞行终止）」入口可用的任务状态。
+/// 用户 2026-12-01 点名 TAKEOFF/IN_FLIGHT；2026-12-02 追加 LANDING（降落中）。
+/// ‼️ 只回答「QGC 是否把任务当作可终止的那一态」，**不回答**「后端是否受理」——
+///    后端状态闸只收 IN_FLIGHT + LANDING（TAKEOFF 仍 409，2026-12-01 留档）。
+/// ‼️ 三处调用点（`_flightTerminationAvailable` / `_beginFlightTerminationConfirm` /
+///    `_execFlightTermination`）必须共用本函数：三处各写一份状态集合，迟早分叉成
+///    “按钮能点、确认框却取消”或“按钮置灰、确认框却放行”。
+function flightTerminationStatusAllowed(status) {
+    return status === "TAKEOFF" || status === "IN_FLIGHT" || status === "LANDING"
+}
+
+/// LANDING 卡的两颗收尾按钮（`park` / `termination`）——**单点计算**。
+///   · 停泊：只有**已确认落地**或**没有遥测**时才有意义（用户 2026-12-02：
+///     「『停泊（待落地）』存在没有任何价值，只有确定飞机落地后，parked 才有意义」）。
+///     在线且未落地一律不显示——进站卡此刻由终止按钮接管；出站卡此刻两颗都不显示
+///     （那架飞机不归本站收尾）。失联时保留【停泊（无遥测）】这个人工收尾入口。
+///   · 终止：仅进站卡 + LANDING + 在线 + 未落地（见 `inboundLandingTerminationVisible`）。
+/// 对进站卡两者**恰好一颗**；`TaskListPanel` 两处 `visible` 都读本函数的同一个结果，
+/// 避免两处各传一份参数导致「两颗同时出现/同时消失」。
+function landingCardButtonVisibility(task, mySiteId, handoverById, onGround, vehicleOnline) {
+    var termination = inboundLandingTerminationVisible(task, mySiteId, handoverById, onGround, vehicleOnline)
+    var park = !!task && task.status === "LANDING"
+               && (onGround === true || vehicleOnline !== true)
+    return { park: park, termination: termination }
+}
+
 // 「已接引」段的排序键：**接引时刻**升序（先接引的排前面）——用户 2026-10-02裁定⑤
 // 「如果当前站点有多个已经接引、但是未降落的任务，那么置顶项按照接引的顺序显示」。
 //
@@ -1421,6 +1468,46 @@ function matchDeviceToVehicle(device, vehicles) {
         if (v && Number(v.deviceID()) === want) return v
     }
     return null
+}
+
+// 某架飞机是否配备降落伞（`table_uav.parachute_equipped`，v47 列）。
+// 输入来自两个同源投影：RomView 用 ③ `devices[]`；OpsView 用 `GET /api/uavs` 的整份 UAV 投影。
+// 用途：应急菜单那一项叫「锁桨抛伞」还是「锁桨坠机」（用户 2026-12-01）——两者发给飞控的
+// 是**同一条** `MAV_CMD_DO_FLIGHTTERMINATION(185)`，差别只在带伞时飞控会随之自动抛伞。
+//
+// ‼️ 缺行 / 缺字段 / 值不是布尔 true 一律返回 **false**（按"未配备"处理，fail-closed）：
+//    宁可显示更严重的「锁桨坠机」，也不要在没有依据时承诺会抛伞。`=== true` 不能省——
+//    接口若给字符串 "true" 或 1，`if (d.parachute_equipped)` 会判真。
+function parachuteEquippedFor(devices, deviceID) {
+    if (!devices) return false
+    var want = Number(deviceID)
+    if (!(want > 0)) return false
+    for (var i = 0; i < devices.length; i++) {
+        var d = devices[i]
+        if (d && Number(d.device_id) === want) return d.parachute_equipped === true
+    }
+    return false
+}
+
+// 虚拟类 `015`（设备完好性）的 3-bit 状态码（01 §2.5；书写约定 `b0 b1 b2`）：
+//   `111` = 7 完好 / `100` = 1 危机 / `110` = 3 无法评估；
+//   -1 = 未知（只收到 type=0、或概要过期没收到 SUMMARY_V2）。
+// `DeviceStatusManager::integrityStatus` 直接给出这几个**数值**，本文件只做命名，不再换算位序。
+var INTEGRITY_NORMAL = 7
+var INTEGRITY_CRISIS = 1
+var INTEGRITY_INDETERMINATE = 3
+
+// 应急菜单「锁桨抛伞 / 锁桨坠机」当前是否可点（用户 2026-12-01：
+// 「状态为 111 则置灰、变成 100 后才允许」）。
+//
+// **只有设备完好性 = `100`（危机）才放行**；`111`（完好）/ `110`（无法评估）/未知一律禁止。
+// 飞行终止不可撤销（带伞时随之自动抛伞），完好状态下不该给操作员这个入口。
+//
+// ‼️ 严格 `=== 1`，不得写成真值判断或 `==`：`"1"`、`true` 这类形状说明"取值来源变了"，
+//    一律按不可点处理（fail-closed）。`undefined` / `null`（载具没有 `deviceStatus`）
+//    同理 —— `enabled:` 拿到 `undefined` 会退回默认值 **true**，那是本仓踩过的坑。
+function flightTerminationAllowed(integrityStatus) {
+    return integrityStatus === INTEGRITY_CRISIS
 }
 
 // 某条航线下的**活跃飞机数量**（§2.3 / §4.1 上段），用于航线行后面的数字。
@@ -2158,6 +2245,23 @@ var MAV_CMD_NAV_LAND = 21
 ///    `test_routeMissionItems_vtol*` 系列（搜 `command, 85`）断 `items[..].command === 85`，
 ///    写成 21 会当场变红。
 var MAV_CMD_NAV_VTOL_LAND = 85
+
+/// `MAV_CMD_DO_FLIGHTTERMINATION` —— **飞行终止（空中停止）**。本次用途：应急情况处理菜单
+/// 「锁桨抛伞 / 锁桨坠机」（用户 2026-12-01）。
+///
+/// ‼️ **`param1` 必须传 1**（> 0.5 才触发；传 0 飞控回 `MAV_RESULT_DENIED`，什么都不会发生）。
+///    规范原文（mavlink common.xml，185）："Flight termination activated if > 0.5"。
+///
+/// 语义：立即且**不可撤销**地终止本次飞行，飞控停止电机：
+///   - 带伞机型：终止时自动抛伞（这就是菜单标签「锁桨抛伞」的由来）；
+///   - 无伞机型：直接失去动力坠落（「锁桨坠机」）；
+///   - 飞控会忽略遥控/其它输入，直到断电重启。
+///
+/// PX4 侧**没有**滞空/高度准入闸（2026-12-02 裁定）：185 只检查 `isArmed()`，已解锁即接受。
+/// 原「滞空证明 + 地面互锁」设计已废止，`airborne_monitor` 探针已删除——高度界限无法界定、
+/// 低空开伞是否有效也无法界定，接受小概率地面抛伞。本端**只做**业务前置（任务在飞、链路在、
+/// 完好性 100），不预判飞控结论，也**不拿 `flying` 当闸**（旧载具可能 `flying === false`）。
+var MAV_CMD_DO_FLIGHTTERMINATION = 185
 
 /// `MAV_FRAME_GLOBAL` —— 高度按 **AMSL**（绝对高度）解释。
 ///

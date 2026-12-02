@@ -3,7 +3,8 @@
 /// 设备状态（mavlink_devices v1，61129.0/mavlink_devices/03）的地面站侧缓存与查询调度。
 ///
 /// 数据来源两条下行消息（加密链路，NORMAL/GCS 实例）：
-///   · 80010 DEVICE_NOTIFY（v1 只有 SUMMARY）：29 类 × 3-bit 位图 + manifest 版本；
+///   · 80010 DEVICE_NOTIFY：SUMMARY（type=0，29 类×3 bit）或 SUMMARY_V2（type=2，
+///     30 类×3 bit，第 30 类为虚拟类 `015` 设备完好性）；过渡期 PX4 双发，V2 优先；
 ///   · 80012 DEVICE_QUERY_RESP：按 (query_id, device_code) 分页返回的实例记录。
 ///
 /// 本类负责：
@@ -38,14 +39,15 @@ class DeviceStatusManager : public QObject
     QML_UNCREATABLE("")
 
 public:
-    /// 一条 SUMMARY（80010 type=0）解析结果。
+    /// 一条 SUMMARY（type=0）或 SUMMARY_V2（type=2）解析结果。
     struct Summary
     {
-        QByteArray devStatus;     ///< 11 B 位图（29 类 × 3 bit，bit 3k 起）
+        QByteArray devStatus;     ///< 11 B（SUMMARY）或 12 B（SUMMARY_V2）位图，bit 3k 起
         quint32 manifestVersion = 0;
         quint32 timestampMs = 0;  ///< PX4 启动后毫秒
         quint16 seq = 0;
         quint8 flags = 0;
+        bool isV2 = false;        ///< true = SUMMARY_V2，位图含第 30 类虚拟设备
     };
 
     /// 一页 80012 的响应头（15 B）。
@@ -83,6 +85,12 @@ public:
     Q_PROPERTY(int summaryAgeSec READ summaryAgeSec NOTIFY summaryChanged)
     Q_PROPERTY(bool summaryStale READ summaryStale NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+    /// 虚拟类 `015` 设备完好性：-1 = 未知（未收到 SUMMARY_V2 / 概要过期），
+    /// 1 = 危机（100），3 = 无法评估（可选 110），7 = 完好（111）。
+    /// 有效清单下不会出现 0；type=0 帧没有该类位，按未知处理，不得读作「未安装」。
+    Q_PROPERTY(int integrityStatus READ integrityStatus NOTIFY summaryChanged)
+    Q_PROPERTY(QString integrityText READ integrityText NOTIFY summaryChanged)
+    Q_PROPERTY(QString integrityLevel READ integrityLevel NOTIFY summaryChanged)
 
     bool summaryReceived() const { return _haveSummary; }
 
@@ -93,6 +101,11 @@ public:
     int summaryAgeSec() const { return _summaryAgeSec; }
 
     bool summaryStale() const { return _haveSummary && (_summaryAgeSec > kSummaryStaleSec); }
+
+    /// 虚拟类 015 的 3-bit 状态；-1 = 未知（未收到 V2、概要过期或位图不足 12 B）。
+    int integrityStatus() const;
+    QString integrityText() const;
+    QString integrityLevel() const;
 
     /// 界面行：只含已安装类别（`000` 隐藏，01 §6.5），按 catalog 的 bit 升序。
     /// 每行 map：code/key/name/group/category/statusCode/statusText/statusLevel/
@@ -115,7 +128,11 @@ public:
 
     // ---- 纯解析（单测入口）----
 
-    /// 解析 80010 SUMMARY；非 SUMMARY（type!=0）或不足 23 B 返回 false。
+    /// 解析 80010 SUMMARY（type=0，≥23 B）或 SUMMARY_V2（type=2，≥24 B）。
+    /// ‼️ 调用方必须先把缓冲补零到 227 B（`handleNotify` 已经过 `mavlink_..._decode`，
+    /// 天然满足）；本函数**不做补零**，`payloadLen` 短于 23/24 B 视为调用错误并返回 false。
+    /// 返回 false 时 `*out` **不被修改**（先校验、后写字段）。
+    /// 其他 notify_type 一律返回 false（03 §3.1）。
     static bool parseSummary(const uint8_t* payload, int payloadLen, Summary* out);
     /// 解析 80012 响应头；不足 15 B 返回 false。
     static bool parseResponseHeader(const uint8_t* payload, int payloadLen, ResponseHeader* out);
@@ -130,7 +147,11 @@ public:
     static QString statusLevel(int code, int status);
     /// 保留码（001/010/011）按 100 处理（01 §2.5）。
     static int normalizeStatus(int status);
-    /// 3-bit 位图取值（bit 从 0 起；保留码按 100 归一）。位图不足 11 B 时返回 0。
+    /// 3-bit 位图取值（bit 从 0 起；保留码按 100 归一）。
+    /// ⚠️ 位图不足 12 B 时只能读到 b0 那一位（bit29 的 byte10/bit7）：**当前固件在 V1 帧里
+    /// 也把 015 的 b0 置 1**（该位常态为 1），直接按 11 B 读会得到「危机」而不是「未知」。
+    /// 故虚拟类必须先确认收到的是 SUMMARY_V2（见 `integrityStatus`），不要在本函数外面
+    /// 绕过这道前提。
     static int classStatusFromBitmap(const QByteArray& devStatus, int bit);
 
     /// 失败退避（03 §6.2：1 s → 2 s → 5 s，之后保持 5 s）。`failedAttempts` 是
@@ -143,6 +164,14 @@ public:
     /// 单测用：登记一条在途查询。无载具时 `_sendQuery` 不会真正发送，也就不会产生
     /// `ActiveQuery`；验证「迟到响应须被丢弃」需要先造出在途状态。
     void trackActiveQueryForTest(int code, quint16 queryId, int attempts = 0);
+
+    /// 单测用：把「最后收到有效概要」的时刻往前推 N 秒并跑一次 `_uiTick()`，
+    /// 用于验证概要过期 ⇒ `integrityStatus()` 变未知（不伪造任何帧）。
+    void setSummaryAgeForTest(int seconds);
+
+    /// 单测用：只跑一次 `_uiTick()`（按当前 `_lastSummaryMs` 重算年龄），
+    /// 用于验证「陈旧帧不刷新年龄」——生产里这个函数由 1 s 定时器驱动。
+    void tickSummaryAgeForTest();
 
 signals:
     void summaryChanged();
@@ -166,6 +195,7 @@ private:
         QString category;  ///< H / C
         int bit = -1;
         int maxInstances = 1;
+        bool virtualDevice = false;  ///< catalog 的 `virtual: true`：虚拟类，无实例、不可查询
     };
 
     struct Burst
@@ -211,7 +241,8 @@ private:
 
     // SUMMARY
     bool _haveSummary = false;
-    QByteArray _devStatus;  ///< 11 B 位图
+    QByteArray _devStatus;  ///< 11 B（SUMMARY）或 12 B（SUMMARY_V2）位图
+    bool _haveV2 = false;   ///< 当前位图来自 SUMMARY_V2；只有它能读虚拟类 015
     quint32 _manifestVersion = 0;
     quint16 _lastSeq = 0;
     qint64 _lastSummaryMs = 0;

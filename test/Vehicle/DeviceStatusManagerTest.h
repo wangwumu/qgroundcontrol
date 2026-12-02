@@ -11,6 +11,19 @@ class DeviceStatusManagerTest : public UnitTest
 
 private slots:
     void _testParseSummaryOffsets();
+    /// SUMMARY_V2（type=2，24 B）：12 B 位图、manifest 从 13 起；不足 24 B 必须拒绝。
+    void _testParseSummaryV2Offsets();
+    /// 虚拟类 015 只从 SUMMARY_V2 的 bit29 读：type=0 按未知，111/100/110 文案特判，
+    /// 且不进入普通设备行。
+    void _testIntegrityRequiresSummaryV2();
+    /// 过渡期双发：迟到的 type=0 不得把已收到的 V2 12 B 位图降级；
+    /// 配对 V1 即使带 FULL_SNAPSHOT + seq=1 也不得被误判成重启。
+    void _testLateV1DoesNotDowngradeV2();
+    /// 概要年龄只由真正更新状态的帧刷新：V2 停发后仅剩 V1 ⇒ 过期 ⇒ 完好性未知
+    /// （防止"永久冻结在最后一次 V2 值"）。
+    void _testCompanionV1DoesNotKeepSummaryFresh();
+    /// V2 位图 bit29 = 000（有效清单下不该出现）⇒ 未知（-1），不得当成未安装/危机。
+    void _testIntegrityZeroBitmapIsUnknown();
     void _testClassStatusBitmap();
     void _testSinglePageRecords();
     void _testMultiPageAssembly();

@@ -11,11 +11,12 @@ import "OpsCommon.js" as OpsCommon
     \qmltype DeviceStatusBar
     \brief 设备状态条（OpsView / RomView 右栏，飞行仪表下方一行等宽色块）。
 
-    用户 2026-11-30 要求：按 80010 SUMMARY 里**已装备**的类别数（`bit0=1`，即
-    `DeviceStatusManager.devices` 的行数，`000` 已由管理端过滤）**均分**整条宽度，
-    每类一块。条的宽度**由父项锚点给出**——OpsShell 里是右栏通栏、左右两边贴右栏
+    用户 2026-11-30 要求：按**实际画出的色块数** `_slots`（`DeviceStatusManager.devices`
+    的已装备行数 + 完好性块 015；`000` 已由管理端过滤）**均分**整条宽度，每类一块。
+    ‼️ 不是按 `devices` 行数均分：虚拟类 015 不在 `devices` 里，但占用一个色块。
+    条的宽度**由父项锚点给出**——OpsShell 里是右栏通栏、左右两边贴右栏
     两条边（2026-12-01 用户订正）；本组件只管把 `width` 均分，不自己定宽。
-    块底色取该 3-bit 状态码的 **bit1-bit2**：
+    块底色取该 3-bit 状态码的 **b2b1（bit2 为高位）**：
 
         `11` → 绿（`OK` = `111`）
         `10` → 蓝（`CRITICAL` = `101`）
@@ -34,6 +35,12 @@ import "OpsCommon.js" as OpsCommon
     （`classQueryFinished`，不是收到第一页就弹）再弹 `OpsDialog` 显示格式化结果。
     重试期间不算完成；重试耗尽或超时按失败框显示。界面侧另有兜底超时，防
     「查询根本发不出去」（未建链时 `_sendQuery` 只重新入队、不发信号）。
+
+    虚拟类 `015`（设备完好性）**人为固定为第一位**（左端，用户 2026-12-01 要求）：
+    它不在 `devices` 行里（无实例、无查询入口），状态只来自 SUMMARY_V2 的 bit29。
+    与物理类同宽同高、带自己的图标（`015-device_integrity.svg`）。
+    未知（只收到 type=0 / 概要过期）时不画这一块，物理类回到从 0 起的排布；
+    `111` 绿 / `100` 红 / 可选 `110` 黄。
 */
 Rectangle {
     id: root
@@ -46,13 +53,33 @@ Rectangle {
     /// 条高：与底部状态栏同高（用户要求「高度与状态栏相同」）。
     readonly property real _barHeight: ScreenTools.statusBarHeightFor(shell ? shell.height : 0)
 
-    /// 未收到 SUMMARY（无已装备类别）时高度收为 0，不在仪表下方留一条空带。
-    height: _count > 0 ? _barHeight : 0
+    /// 未收到 SUMMARY（无已装备类别、完好性也未知）时高度收为 0，不在仪表下方留一条空带。
+    /// ‼️ 判据是 `_slots` 不是 `_count`：收到 V2 后即使没有物理类，只有虚拟类 015
+    ///    也要显示（否则 `111` 的绿块在"无已知设备"的飞机上永远不出现）。
+    height: _slots > 0 ? _barHeight : 0
     color: "transparent"
 
     readonly property var  _rows:    manager ? manager.devices : []
     readonly property int  _count:   _rows.length
-    readonly property real _blockW:  _count > 0 ? width / _count : 0
+
+    /// 虚拟类 `015` 设备完好性：固定在**第一位**，不参与 devices 行（无实例、无查询）。
+    /// -1 = 未知（只收到 type=0 / 概要过期）；不显示「未知」块，只留物理类色块。
+    readonly property int  _integrity:      manager ? manager.integrityStatus : -1
+    readonly property bool _integrityKnown: _integrity >= 0
+    readonly property int  _slots:  _count + (_integrityKnown ? 1 : 0)
+    readonly property real _blockW: _slots > 0 ? width / _slots : 0
+
+    /// 虚拟类块的图标：路径规则与物理类相同（`<编号>-<key>.svg`，见 `_iconFor`），
+    /// 但 015 不在 `devices` 行里，没有行对象可取 code/key，故在此拼死。
+    /// 换图标时**文件名要与 `device_catalog.json` 的 code/key 对齐**，别另起一套命名。
+    readonly property string _integrityIcon:
+        "/res/device_icons/015-device_integrity.svg"
+
+    /// 悬停文案：只描述"整机设备是否可用"，不出现"虚拟"这类实现细节
+    /// （用户 2026-12-01：「别用『虚拟设备』之类的」）。
+    /// 状态词仍由 `DeviceStatusManager::integrityText` 单点给出，这里只拼前缀。
+    readonly property string _integrityTooltip:
+        manager ? qsTr("设备完好性：%1").arg(manager.integrityText) : ""
 
     /// 兜底超时：3 s 分页超时 × 3 次尝试 + 1 s + 2 s 退避 = 12 s（03 §6.2），
     /// 再加 100 ms 查询排队余量。manager 的失败信号必须早于此值，否则界面先弹框。
@@ -60,7 +87,7 @@ Rectangle {
 
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
 
-    // ---- 状态码 → 颜色（用户定义：bit2-bit1，不是 statusLevel）----
+    // ---- 状态码 → 颜色（用户定义：取 b2b1，不是 statusLevel）----
     function _colorFor(statusCode) {
         switch ((statusCode >> 1) & 3) {
         case 3:  return qgcPal.colorGreen
@@ -150,7 +177,52 @@ Rectangle {
 
     Row {
         anchors.fill: parent
-        visible: root._count > 0
+        visible: root._slots > 0
+
+        // 虚拟类 015（设备完好性）固定在**第一位**：无实例、无查询入口，
+        // 只有一色块 + 图标 + 悬停文案。颜色映射与物理类相同（111 绿 / 100 红 / 110 黄），
+        // 判据仍是 (statusCode >> 1) & 3。
+        Item {
+            objectName: "deviceIntegrityBlock"
+            readonly property color _fillColor: root._colorFor(root._integrity)
+
+            visible: root._integrityKnown
+            width:  root._integrityKnown ? root._blockW : 0
+            height: root.height
+
+            Rectangle {
+                id: integrityFill
+                objectName: "deviceIntegrityFill"
+                anchors.fill: parent
+                // 与右侧第一块物理类留 1 px 缝；它独占整条时不留（否则右端多一条空缝）。
+                anchors.rightMargin: root._count > 0 ? 1 : 0
+                color: parent._fillColor
+            }
+
+            Image {
+                objectName: "deviceIntegrityIcon"
+                anchors.centerIn: integrityFill
+                // 尺寸公式与物理类图标逐字相同：块窄时随块缩，白色线条为深色块而画。
+                width:  Math.max(6, Math.round(Math.min(integrityFill.width, integrityFill.height) * 0.62))
+                height: width
+                source: root._integrityIcon
+                sourceSize.width:  width * 2
+                sourceSize.height: height * 2
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+            }
+
+            MouseArea {
+                id: integrityHoverArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.ArrowCursor
+            }
+
+            ToolTip.visible: integrityHoverArea.containsMouse
+            ToolTip.delay:   400
+            ToolTip.text:    root._integrityTooltip
+        }
 
         Repeater {
             id: blocksRepeater
@@ -164,7 +236,8 @@ Rectangle {
 
                 readonly property var _row: modelData
                 /// 非末块右留 1 px，避免两色直接相接糊成一块。
-                readonly property int _gap: (index === root._count - 1) ? 0 : 1
+                /// 虚拟类固定在第一位 ⇒ 最后一个物理块**永远是最后一个槽位**，故不再看 `_integrityKnown`。
+                readonly property int _gap: index === root._count - 1 ? 0 : 1
                 // 测试直接读这两个值（比穿透到 Rectangle/Image 的子项更稳）。
                 readonly property color  _fillColor:  root._colorFor(block._row.statusCode)
                 readonly property string _iconSource: root._iconFor(block._row)

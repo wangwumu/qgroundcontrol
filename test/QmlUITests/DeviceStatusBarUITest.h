@@ -6,23 +6,40 @@
 
 #include "QmlUITestBase.h"
 
-/// `DeviceStatusBar.qml` 只需要 `DeviceStatusManager` 的三样东西：
-/// `devices`（属性 + NOTIFY）、`queryDeviceClass()`、`classQueryFinished()`。
+/// `DeviceStatusBar.qml` 只需要 `DeviceStatusManager` 的几样东西：
+/// `devices`（属性 + NOTIFY）、`integrityStatus/Text/Level`（虚拟类 015 固定块）、
+/// `queryDeviceClass()`、`classQueryFinished()`。
 /// 这里用最小替身，避免为一条纯界面逻辑拉 MockLink 与遥测链。
 class DeviceStatusBarFakeManager : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+    Q_PROPERTY(int integrityStatus READ integrityStatus NOTIFY summaryChanged)
+    Q_PROPERTY(QString integrityText READ integrityText NOTIFY summaryChanged)
+    Q_PROPERTY(QString integrityLevel READ integrityLevel NOTIFY summaryChanged)
 
 public:
     explicit DeviceStatusBarFakeManager(QObject* parent = nullptr) : QObject(parent) {}
 
     QVariantList devices() const { return _devices; }
 
+    int integrityStatus() const { return _integrityStatus; }
+    QString integrityText() const { return _integrityText; }
+    QString integrityLevel() const { return _integrityLevel; }
+
     void setDevices(const QVariantList& rows)
     {
         _devices = rows;
         emit devicesChanged();
+    }
+
+    /// -1 = 未知（只收到 type=0）；1/3/7 = 危机/无法评估/完好。
+    void setIntegrity(int status, const QString& text, const QString& level)
+    {
+        _integrityStatus = status;
+        _integrityText = text;
+        _integrityLevel = level;
+        emit summaryChanged();
     }
 
     Q_INVOKABLE void queryDeviceClass(int code) { queriedCodes.append(code); }
@@ -35,10 +52,14 @@ public:
 
 signals:
     void devicesChanged();
+    void summaryChanged();
     void classQueryFinished(int code, bool ok);
 
 private:
     QVariantList _devices;
+    int _integrityStatus = -1;
+    QString _integrityText;
+    QString _integrityLevel;
 };
 
 /// 右栏设备状态条（OpsView / RomView 共用）的界面判据：
@@ -55,6 +76,10 @@ public:
 
 private slots:
     void _testBlocksAndColors();
+    /// 虚拟类 015 人为固定在**第一位**（用户 2026-12-01 要求）：未知（只收到 type=0）时不占位；
+    /// 有值时与物理类等宽、带自己的图标，颜色仍由 `(statusCode >> 1) & 3` 决定。
+    /// 悬停文案只描述设备完好性，不出现「虚拟」这类实现细节。
+    void _testIntegrityBlock();
     void _testClickWaitsForClassQueryFinished();
     /// OpsShell 里那一处集成（`instrumentsBlock` 锚在条上、条锚在右栏底）能不能加载：
     /// 骨架加载失败 = 整个 Ops/Rom 视图打不开，比条本身画得对不对严重得多。

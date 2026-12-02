@@ -204,6 +204,107 @@ void DeviceStatusBarUITest::_testBlocksAndColors()
     bar.reset();
 }
 
+void DeviceStatusBarUITest::_testIntegrityBlock()
+{
+    startUI();
+    if (QTest::currentTestFailed())
+        return;
+
+    DeviceStatusBarFakeManager manager;
+    manager.setDevices({
+        deviceRow(1, QStringLiteral("gyro"), QStringLiteral("陀螺仪"), 7, QStringLiteral("正常"), QStringLiteral("ok")),
+        deviceRow(6, QStringLiteral("battery"), QStringLiteral("电池"), 7, QStringLiteral("满"), QStringLiteral("ok")),
+        deviceRow(10, QStringLiteral("airspeed"), QStringLiteral("空速"), 7, QStringLiteral("正常"), QStringLiteral("ok")),
+        deviceRow(100, QStringLiteral("comm_link"), QStringLiteral("通信链路"), 7, QStringLiteral("正常"),
+                  QStringLiteral("ok")),
+    });
+
+    QQmlComponent component(_engine, QUrl(QString::fromLatin1(kDeviceStatusBarUrl)));
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<QObject> bar(component.create());
+    QVERIFY(bar);
+    QQuickItem* barItem = qobject_cast<QQuickItem*>(bar.data());
+    QVERIFY(barItem);
+    barItem->setParentItem(_window->contentItem());
+    barItem->setWidth(288);
+    bar->setProperty("manager", QVariant::fromValue(static_cast<QObject*>(&manager)));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_count").toInt(), 4, TestTimeout::shortDuration());
+
+    QQuickItem* integrity = barItem->findChild<QQuickItem*>(QStringLiteral("deviceIntegrityBlock"));
+    QVERIFY2(integrity, "设备完好性色块不存在（虚拟类 015 的固定块）");
+
+    // ---- -1（未知，例如只收到 type=0）⇒ 不占位，物理类仍从 0 起、宽 288/4 ----
+    QCOMPARE(bar->property("_slots").toInt(), 4);
+    QVERIFY(!integrity->property("visible").toBool());
+    QCOMPARE(integrity->width(), 0.0);
+    QQuickItem* block = qobject_cast<QQuickItem*>(callQml(bar.data(), "_blockAt", 0).value<QObject*>());
+    QVERIFY(block);
+    QCOMPARE(block->width(), 288.0 / 4.0);
+    QCOMPARE(block->x(), 0.0);
+
+    // ---- 1（危机）⇒ 多占一块，所有块等宽 = 288/5，色 = _colorFor(1)（红） ----
+    manager.setIntegrity(1, QStringLiteral("危机"), QStringLiteral("bad"));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_slots").toInt(), 5, TestTimeout::shortDuration());
+    QVERIFY(integrity->property("visible").toBool());
+    QCOMPARE(integrity->width(), 288.0 / 5.0);
+    QCOMPARE(block->width(), 288.0 / 5.0);
+    const QVariant expected = callQml(bar.data(), "_colorFor", 1);
+    QVERIFY(expected.isValid());
+    QCOMPARE(integrity->property("_fillColor").value<QColor>(), expected.value<QColor>());
+    // 颜色不只看委托上的只读属性：填充矩形必须真的用它（绑定断了会画成默认白/黑）。
+    QQuickItem* fill = integrity->findChild<QQuickItem*>(QStringLiteral("deviceIntegrityFill"));
+    QVERIFY2(fill, "设备完好性填充矩形不存在");
+    QCOMPARE(fill->property("color").value<QColor>(), expected.value<QColor>());
+
+    // 第一位（用户 2026-12-01 要求）：虚拟块占 x=0，物理类整体右移一块。
+    // 判据取 `x` 而不是"声明顺序"：Row 的排布才是用户实际看到的东西。
+    // ⚠️ Positioner 的排布是**延迟**的：`_slots` 一变就读 x 会读到上一帧的位置
+    //    （2026-12-01 实测：虚拟块已 visible、宽 57.6，物理块 x 仍是 0），故用 QTRY。
+    QTRY_COMPARE_WITH_TIMEOUT(integrity->x(), 0.0, TestTimeout::shortDuration());
+    QTRY_COMPARE_WITH_TIMEOUT(block->x(), 288.0 / 5.0, TestTimeout::shortDuration());
+
+    // 图标：虚拟块与物理类一样有图标，文件按 `<编号>-<key>.svg` 拼。
+    // 「路径拼对了」不等于「图存在」——少图时 Image 只会静默空白，故两件都断言。
+    QQuickItem* icon = integrity->findChild<QQuickItem*>(QStringLiteral("deviceIntegrityIcon"));
+    QVERIFY2(icon, "设备完好性图标不存在");
+    QVERIFY2(icon->property("source").toString().contains(QStringLiteral("015-device_integrity.svg")),
+             qPrintable(QStringLiteral("图标源 = %1").arg(icon->property("source").toString())));
+    QVERIFY2(QFile::exists(QStringLiteral(":/res/device_icons/015-device_integrity.svg")),
+             "资源缺图：/res/device_icons/015-device_integrity.svg");
+
+    // 悬停文案：只讲设备完好性，不出现「虚拟」这类实现细节（用户 2026-12-01 要求）。
+    const QString tip = bar->property("_integrityTooltip").toString();
+    QCOMPARE(tip, QStringLiteral("设备完好性：危机"));
+    QVERIFY2(!tip.contains(QStringLiteral("虚拟")),
+             qPrintable(QStringLiteral("悬停文案出现实现细节：%1").arg(tip)));
+
+    // 物理类色块不得被虚拟类抢占（委托行仍是第 0 行 gyro）
+    QCOMPARE(block->property("_row").toMap().value(QStringLiteral("code")).toInt(), 1);
+
+    // ---- 7（完好）⇒ 仍占位、仍等宽（用户需求：111 要显示绿色块） ----
+    manager.setIntegrity(7, QStringLiteral("完好"), QStringLiteral("ok"));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_slots").toInt(), 5, TestTimeout::shortDuration());
+    QVERIFY(integrity->property("visible").toBool());
+    QCOMPARE(integrity->width(), 288.0 / 5.0);
+    QCOMPARE(bar->property("_integrityTooltip").toString(), QStringLiteral("设备完好性：完好"));
+
+    // ---- 3（无法评估）⇒ 仍是已知档（不是未知），占位与文案都要跟上 ----
+    manager.setIntegrity(3, QStringLiteral("无法评估"), QStringLiteral("warn"));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_slots").toInt(), 5, TestTimeout::shortDuration());
+    QVERIFY(integrity->property("visible").toBool());
+    QCOMPARE(bar->property("_integrityTooltip").toString(), QStringLiteral("设备完好性：无法评估"));
+
+    // ---- 无物理设备 + 完好性已知:高度必须由 `_slots` 决定（`_count` 为 0 时也不能收成 0）----
+    manager.setDevices({});
+    manager.setIntegrity(1, QStringLiteral("危机"), QStringLiteral("bad"));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_count").toInt(), 0, TestTimeout::shortDuration());
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_slots").toInt(), 1, TestTimeout::shortDuration());
+    QTRY_VERIFY_WITH_TIMEOUT(barItem->height() > 0.0, TestTimeout::shortDuration());
+    QCOMPARE(integrity->width(), 288.0);
+
+    bar.reset();
+}
+
 void DeviceStatusBarUITest::_testClickWaitsForClassQueryFinished()
 {
     startUI();

@@ -23,7 +23,10 @@ QByteArray makeSummary(int manifest, quint32 tsMs, quint16 seq, quint8 flags, in
         const quint16 word = static_cast<quint16>((status & 0x7) << (3 * installedBit % 8));
         const int byteIndex = 1 + (3 * installedBit) / 8;
         payload[byteIndex] = static_cast<char>(payload.at(byteIndex) | (word & 0xFF));
-        if ((3 * installedBit % 8) > 5) {
+        // V1 位图只占 payload[1..11]，payload[12] 起是 manifest。
+        // bit29 的 b1/b2 会溢出到 payload[12]——V1 **表达不了** 015 的完整 3 bit
+        // （这正是 V2 存在的原因），夹具不得越界改写 manifest。
+        if ((3 * installedBit % 8) > 5 && (byteIndex + 1) < 12) {
             payload[byteIndex + 1] = static_cast<char>(payload.at(byteIndex + 1) | (word >> 8));
         }
     }
@@ -39,6 +42,37 @@ QByteArray makeSummary(int manifest, quint32 tsMs, quint16 seq, quint8 flags, in
     payload[20] = static_cast<char>(seq & 0xFF);
     payload[21] = static_cast<char>((seq >> 8) & 0xFF);
     payload[22] = static_cast<char>(flags);
+    return payload;
+}
+
+// SUMMARY_V2（type=2，03 §3.2.1）：30 类 × 3 bit = 12 B 位图，manifest 从 13 起。
+QByteArray makeSummaryV2(int manifest, quint32 tsMs, quint16 seq, quint8 flags, int installedBit = -1,
+                         int status = 7)
+{
+    QByteArray payload(kPayloadLen, '\0');
+    payload[0] = 2;  // SUMMARY_V2
+    if (installedBit >= 0) {
+        const int bitOffset = 3 * installedBit;
+        const int byteIndex = 1 + bitOffset / 8;
+        const int shift = bitOffset % 8;
+        const quint16 word = static_cast<quint16>((status & 0x7) << shift);
+        payload[byteIndex] = static_cast<char>(payload.at(byteIndex) | (word & 0xFF));
+        if ((shift > 5) && ((byteIndex + 1) < 13)) {  // 位图占 payload[1..12]
+            payload[byteIndex + 1] = static_cast<char>(payload.at(byteIndex + 1) | (word >> 8));
+        }
+    }
+    const quint32 manifestValue = static_cast<quint32>(manifest);
+    payload[13] = static_cast<char>(manifestValue & 0xFF);
+    payload[14] = static_cast<char>((manifestValue >> 8) & 0xFF);
+    payload[15] = static_cast<char>((manifestValue >> 16) & 0xFF);
+    payload[16] = static_cast<char>((manifestValue >> 24) & 0xFF);
+    payload[17] = static_cast<char>(tsMs & 0xFF);
+    payload[18] = static_cast<char>((tsMs >> 8) & 0xFF);
+    payload[19] = static_cast<char>((tsMs >> 16) & 0xFF);
+    payload[20] = static_cast<char>((tsMs >> 24) & 0xFF);
+    payload[21] = static_cast<char>(seq & 0xFF);
+    payload[22] = static_cast<char>((seq >> 8) & 0xFF);
+    payload[23] = static_cast<char>(flags);
     return payload;
 }
 
@@ -135,6 +169,43 @@ void DeviceStatusManagerTest::_testParseSummaryOffsets()
     // 不足 23 B
     payload[0] = 0;
     QVERIFY(!DeviceStatusManager::parseSummary(reinterpret_cast<const uint8_t*>(payload.constData()), 22, &summary));
+}
+
+void DeviceStatusManagerTest::_testParseSummaryV2Offsets()
+{
+    QByteArray payload = makeSummaryV2(11, 7777, 33, 0x02, 29 /*虚拟类*/, 7);
+    DeviceStatusManager::Summary summary;
+    QVERIFY(DeviceStatusManager::parseSummary(reinterpret_cast<const uint8_t*>(payload.constData()), payload.size(),
+                                              &summary));
+    QVERIFY(summary.isV2);
+    QCOMPARE(summary.manifestVersion, 11u);
+    QCOMPARE(summary.timestampMs, 7777u);
+    QCOMPARE(summary.seq, quint16(33));
+    QCOMPARE(summary.flags, quint8(0x02));
+    QCOMPARE(summary.devStatus.size(), 12);
+    QCOMPARE(DeviceStatusManager::classStatusFromBitmap(summary.devStatus, 29), 7);
+
+    // 24 B 是合法的**最短** V2（MAVLink v2 会裁掉尾部零字节，接收端补零到 227 B 后
+    // 长度仍可能只有 24）⇒ 必须接受。把 requiredLen 写成 25 会让合法帧被拒。
+    QVERIFY(DeviceStatusManager::parseSummary(reinterpret_cast<const uint8_t*>(payload.constData()), 24, &summary));
+    QVERIFY(summary.isV2);
+
+    // V2 的字段比 V1 整体后移 1 B：不足 24 B 必须拒绝，不能按 23 B 静默读错。
+    DeviceStatusManager::Summary untouched;
+    untouched.isV2 = false;
+    untouched.manifestVersion = 12345u;
+    untouched.timestampMs = 67890u;
+    untouched.seq = 99;
+    untouched.flags = 0x5A;
+    untouched.devStatus = QByteArray(11, '\x11');
+    QVERIFY(!DeviceStatusManager::parseSummary(reinterpret_cast<const uint8_t*>(payload.constData()), 23, &untouched));
+    // 「先校验、后写字段」是全字段承诺：只断 isV2 时，其它字段被提前写进去照样绿。
+    QCOMPARE(untouched.isV2, false);
+    QCOMPARE(untouched.manifestVersion, 12345u);
+    QCOMPARE(untouched.timestampMs, 67890u);
+    QCOMPARE(untouched.seq, quint16(99));
+    QCOMPARE(untouched.flags, quint8(0x5A));
+    QCOMPARE(untouched.devStatus, (QByteArray(11, '\x11')));
 }
 
 void DeviceStatusManagerTest::_testClassStatusBitmap()
@@ -588,6 +659,94 @@ void DeviceStatusManagerTest::_testStaleResponseIgnoredWhileNewerActive()
     QVERIFY(sendResponse(manager, makeRespPage(1, 100, 30, 2, 8, 0, 1, 1, makeRecord(30, 0, 7, 2))));
     QCOMPARE(finishedSpy.count(), 1);
     QCOMPARE(rowForCode(manager.devices(), 100).value(QStringLiteral("recordCount")).toInt(), 1);
+}
+
+void DeviceStatusManagerTest::_testIntegrityRequiresSummaryV2()
+{
+    DeviceStatusManager manager(nullptr);
+
+    // 只收到 type=0：11 B 位图没有 bit29 的完整 3 bit，必须按「未知」而非「未安装」。
+    // ‼️ 夹具必须让位图**自己**说「已安装」：真实 V1 帧里 015 的 b0（byte10/bit7）
+    //    常态为 1。若夹具全 0，删掉 `_haveV2` 判据后 `integrityStatus()` 仍因
+    //    「位图 000」返回 -1 ⇒ 假绿（评审实测）。
+    QByteArray v1 = makeSummary(1, 1, 1, 0x01);
+    v1[11] = static_cast<char>(v1.at(11) | 0x80); // bit29 b0 = 1（V1 只能表达这一位）
+    QVERIFY(sendNotify(manager, v1));
+    QCOMPARE(manager.integrityStatus(), -1);
+    QCOMPARE(manager.integrityText(), QStringLiteral("未知"));
+    QCOMPARE(manager.integrityLevel(), QStringLiteral("off"));
+    QVERIFY(rowForCode(manager.devices(), 15).isEmpty());
+    // 夹具自证：位图本身读出来是 001（危机）——证明上面那个 -1 确实来自「不是 V2」。
+    QCOMPARE(DeviceStatusManager::classStatusFromBitmap(v1.mid(1, 11), 29), 1);
+
+    // 111：常态完好
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 2, 2, 0x01, 29 /*虚拟类*/, 7)));
+    QCOMPARE(manager.integrityStatus(), 7);
+    QCOMPARE(manager.integrityText(), QStringLiteral("完好"));
+    QCOMPARE(manager.integrityLevel(), QStringLiteral("ok"));
+    QVERIFY(rowForCode(manager.devices(), 15).isEmpty());  // 虚拟类不进普通设备行
+
+    // 100：危机
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 3, 3, 0x01, 29, 1)));
+    QCOMPARE(manager.integrityStatus(), 1);
+    QCOMPARE(manager.integrityText(), QStringLiteral("危机"));
+    QCOMPARE(manager.integrityLevel(), QStringLiteral("bad"));
+
+    // 可选 110：无法评估
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 4, 4, 0x01, 29, 3)));
+    QCOMPARE(manager.integrityText(), QStringLiteral("无法评估"));
+    QCOMPARE(manager.integrityLevel(), QStringLiteral("warn"));
+}
+
+void DeviceStatusManagerTest::_testLateV1DoesNotDowngradeV2()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 1, 1, 0x01, 29, 7)));
+    QCOMPARE(manager.integrityStatus(), 7);
+
+    // 同一快照的 type=0 迟到（双发、seq 相同、非重启）：不得把 12 B 位图降回 11 B。
+    // ‼️ 真实顺序是 V1→V2（`DEVICE_NOTIFY.hpp`）；这里先 V2 后 V1 模拟乱序/重传。
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0)));
+    QCOMPARE(manager.integrityStatus(), 7);
+
+    // 乱序配对帧带 FULL_SNAPSHOT + seq=1 时也不得被误判成「重启」清掉 V2：
+    // 判据是 `sameSnapshotSeq`（seq 与上一帧相同），不是单独的 seq==1。
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01)));
+    QCOMPARE(manager.integrityStatus(), 7);
+}
+
+void DeviceStatusManagerTest::_testCompanionV1DoesNotKeepSummaryFresh()
+{
+    DeviceStatusManager manager(nullptr);
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 1, 1, 0x01, 29, 7)));
+    QCOMPARE(manager.integrityStatus(), 7);
+
+    // V2 停发（固件回退/配置变更），只剩 V1。V1 继续被当作过渡期帧忽略，
+    // 但**不得刷新概要年龄**——否则 `summaryStale()` 永不成立，完好性会永久冻结在 7。
+    QVERIFY(sendNotify(manager, makeSummary(1, 2, 2, 0)));
+    QVERIFY(sendNotify(manager, makeSummary(1, 3, 3, 0)));
+    manager.setSummaryAgeForTest(6);  // 6 s > kSummaryStaleSec(5)
+    QCOMPARE(manager.integrityStatus(), -1);
+    QCOMPARE(manager.integrityText(), QStringLiteral("未知"));
+
+    // 过期之后再收到陈旧 V1：年龄**不得**被刷新回 0（生产里由 1 s 定时器重算）。
+    QVERIFY(sendNotify(manager, makeSummary(1, 4, 4, 0)));
+    manager.tickSummaryAgeForTest();
+    QVERIFY2(manager.summaryStale(), "陈旧 V1 不得刷新概要年龄");
+    QCOMPARE(manager.integrityStatus(), -1);
+
+    // 新 V2 到达 ⇒ 年龄归零、完好性恢复。
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 5, 5, 0x01, 29, 7)));
+    QCOMPARE(manager.integrityStatus(), 7);
+}
+
+void DeviceStatusManagerTest::_testIntegrityZeroBitmapIsUnknown()
+{
+    DeviceStatusManager manager(nullptr);
+    // V2 已收到，但 bit29 = 000（有效清单下不出现，01 §6.4）⇒ 未知，不是「未安装」。
+    QVERIFY(sendNotify(manager, makeSummaryV2(1, 1, 1, 0x01, -1 /*不写安装位*/, 0)));
+    QCOMPARE(manager.integrityStatus(), -1);
+    QCOMPARE(manager.integrityText(), QStringLiteral("未知"));
 }
 
 UT_REGISTER_TEST(DeviceStatusManagerTest, TestLabel::Unit, TestLabel::Vehicle)
