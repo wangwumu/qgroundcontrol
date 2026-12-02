@@ -9,7 +9,9 @@
 ///
 /// 本类负责：
 ///   · 解析 SUMMARY、检测 manifest 变化（清缓存）与 notify_seq 跳变；
-///   · 按需/按变化发起 80011 查询（加密上行咽喉，走 Vehicle::sendMessageOnLinkThreadSafe）；
+///   · **只在界面按需**发起 80011 查询（加密上行咽喉，走 Vehicle::sendMessageOnLinkThreadSafe）；
+///     ‼️ 不随 SUMMARY（首帧/变化事件/概要过期）自动触发——2026-12-02 用户裁定：故障若持续，
+///     自动查询只会反复滚动同一条已知信息，且结果没有展示渠道时纯属空转；
 ///   · 拼页、3 s 超时、页间一致性校验、失败退避重试；
 ///   · 把位图翻译成界面可用的行（名称/分组/类别查 `device_catalog.json`，文案单点，
 ///     QML 不写裸枚举 —— 01 §6.5）。
@@ -169,6 +171,9 @@ public:
     /// 用于验证概要过期 ⇒ `integrityStatus()` 变未知（不伪造任何帧）。
     void setSummaryAgeForTest(int seconds);
 
+    /// 单测用：当前待发查询数。用于钉住「SUMMARY 不自动触发查询」。
+    int pendingQueryCountForTest() const { return _queryQueue.size(); }
+
     /// 单测用：只跑一次 `_uiTick()`（按当前 `_lastSummaryMs` 重算年龄），
     /// 用于验证「陈旧帧不刷新年龄」——生产里这个函数由 1 s 定时器驱动。
     void tickSummaryAgeForTest();
@@ -177,7 +182,8 @@ signals:
     void summaryChanged();
     void devicesChanged();
     /// 一个类别的查询**终结**（成功拼页完成，或重试耗尽后放弃）。分页未凑齐时不发，
-    /// 界面据此判断「多页组合完成后再弹框」。自动兜底查询（关键类）也会发。
+    /// 界面据此判断「多页组合完成后再弹框」。只会由界面发起的查询走到这里
+    /// （2026-12-02 起不再有自动兜底查询）。
     /// 成功时 `_records` 已写入，界面可直接从 `devices()` 取该类别的最新行。
     void classQueryFinished(int code, bool ok);
 
@@ -225,7 +231,6 @@ private:
     void _sendQuery(int code, int attempts);
     void _sweepBursts();
     void _clearRecords();
-    void _scheduleKeyClassQueries();
 
     const CatalogEntry* _catalogEntry(int code) const;
 
@@ -261,6 +266,6 @@ private:
     quint16 _nextQueryId = 1;
     int _pageTimeoutMs = 3000;
 
-    QTimer _uiTimer;     ///< 1 s：SUMMARY 年龄 + 关键类兜底
+    QTimer _uiTimer;     ///< 1 s：SUMMARY 年龄
     QTimer _queryTimer;  ///< 100 ms：发查询 + 扫超时
 };

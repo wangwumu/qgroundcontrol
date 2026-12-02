@@ -708,6 +708,12 @@ OpsShell {
         }
         if (!task) return
         if (a.kind === "takeoff") {
+            // 二次检查：确认框可能开着等了一会儿，期间设备状态可能变化；仍在 POST 之前。
+            // 第一道在 `onTakeoffRequested` 的入口（用户要求「点击后、所有其他动作前」）。
+            if (_blockTakeoffIfIntegrityBad(task)) {
+                _pendingAction = null
+                return
+            }
             _post("/api/tasks/" + task.task_id + "/takeoff", null, function(status) {
                 if (status === 200) _guidedTakeoff(task)
                 else console.warn("OpsView takeoff", status)
@@ -2565,6 +2571,35 @@ OpsShell {
         return true
     }
 
+    // 起飞前的设备完好性闸（虚拟类 015，2026-12-02 用户裁定）。
+    //
+    // 用户原话：「在qgc上起飞按钮激发时先检查虚拟设备状态，如果时000，需要给出严重提示，
+    // 并禁止起飞。这个动作需要在点击起飞按钮后，在所有其他动作前（包括访问后台前）」。
+    //
+    // ⇒ 本函数在 `onTakeoffRequested` 的**第一行**调用：不设锚点、不进 `_pendingAction`、
+    //   不开确认框、更不发 `/api/tasks/:id/takeoff`。确认框接受后再查一次（见
+    //   `_execPendingAction`），两道都在 POST 之前。
+    //
+    // 判据与文案单点在 `OpsCommon.takeoffIntegrityBlockText()`：只放行 111（7）。
+    // 000/未知（未收到 SUMMARY_V2 或概要过期）、100（危机）、110（无法评估）一律拦下。
+    // ‼️ 不把这条并进 `_canTakeoff`：那只会把按钮置灰，用户点不到也看不到原因；
+    //    用户要的是**点击后**的严重提示 + 禁止起飞。
+    function _blockTakeoffIfIntegrityBad(task) {
+        var v = _vehicleForTask(task)
+        if (!v) {
+            QGroundControl.showMessageDialog(opsView, qsTr("起飞指令未发出"),
+                qsTr("未找到该任务无人机（deviceID %1）的连接，起飞指令未下发，请检查现场链路。")
+                    .arg(task && task.device_id ? task.device_id : "—"))
+            return true
+        }
+        var status = (v.deviceStatus && v.deviceStatus.integrityStatus !== undefined)
+                ? v.deviceStatus.integrityStatus : -1
+        var text = OpsCommon.takeoffIntegrityBlockText(status)
+        if (!text) return false
+        QGroundControl.showMessageDialog(opsView, qsTr("禁止起飞：设备完好性未确认"), text)
+        return true
+    }
+
     //=========================================================================
     // 注入槽 ①：命令条中段扩展区（骨架把它塞进命令条那行 Row 的末尾）
     //=========================================================================
@@ -2823,6 +2858,9 @@ OpsShell {
                         //    做：信号给的是**卡片相对本组件**的下缘，弹框的 `y` 要的是**相对 opsView**，
                         //    故再过一次 `mapToItem`。（`card.y` 为什么不能用：见 TaskListPanel 处注释。）
                         onTakeoffRequested: function(task, cardBottomY) {
+                            // ‼️ 设备完好性闸必须是**第一个**动作（用户 2026-12-02）：不设锚点、
+                            //    不进 `_pendingAction`、不开确认框、更不访问后台。
+                            if (opsView._blockTakeoffIfIntegrityBad(task)) return
                             opsView._confirmAnchorY = taskListPanel.mapToItem(opsView, 0, cardBottomY).y
                             opsView._pendingAction = {kind:"takeoff", task:task}
                             actionConfirmDialog.open()

@@ -4732,4 +4732,28 @@ TestCase {
         // 空心环的说法要在提示里交代，否则使用者不知道"环"是什么意思
         verify(hint.indexOf("空心环") >= 0)
     }
+
+    //-------------------------------------------------------------------------
+    // 起飞前的设备完好性闸（虚拟类 015，2026-12-02 用户裁定）
+    // 只放行 111；000/未知（QGC 返回 -1）、100、110 与保留码一律拦下。
+    //-------------------------------------------------------------------------
+    function test_takeoffIntegrityBlockText_only111Passes() {
+        // 111（完好）是唯一放行档：空串 = 不拦。
+        compare(OpsCommon.takeoffIntegrityBlockText(7), "")
+
+        // 000/未知：未收到 SUMMARY_V2 或概要过期（QGC `integrityStatus` 返回 -1）。
+        var unknownText = OpsCommon.takeoffIntegrityBlockText(-1)
+        verify(unknownText.indexOf("000") >= 0, "未知档必须点明 000：" + unknownText)
+        verify(unknownText.indexOf("禁止起飞") >= 0, "未知档必须显式禁止起飞：" + unknownText)
+        // 防御：真实属性不会给 0（0 已在 C++ 侧折成 -1），但函数不得把 0 当完好放行。
+        verify(OpsCommon.takeoffIntegrityBlockText(0).length > 0)
+
+        // 100 危机（设计稿：地面 100 = 禁止起飞/检修）。
+        verify(OpsCommon.takeoffIntegrityBlockText(1).indexOf("100") >= 0)
+        // 110 无法评估：判不了也不能飞。
+        verify(OpsCommon.takeoffIntegrityBlockText(3).indexOf("110") >= 0)
+        // 保留码/异常值：default 分支必须给出原因，不能静默返回空串。
+        verify(OpsCommon.takeoffIntegrityBlockText(2).length > 0)
+        verify(OpsCommon.takeoffIntegrityBlockText(5).length > 0)
+    }
 }

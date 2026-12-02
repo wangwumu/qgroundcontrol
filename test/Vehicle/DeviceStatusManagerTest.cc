@@ -749,4 +749,22 @@ void DeviceStatusManagerTest::_testIntegrityZeroBitmapIsUnknown()
     QCOMPARE(manager.integrityText(), QStringLiteral("未知"));
 }
 
+void DeviceStatusManagerTest::_testSummaryDoesNotAutoQuery()
+{
+    // 2026-12-02 用户裁定：SUMMARY 只更新状态灯，不自动发 80011。
+    // 旧实现在首帧与 CHANGE_EVENT 上会把「关键类」入队；概要过期还会 1 Hz 兜底。
+    // 这里用 comm_link（bit14）证明三条路径都不再入队 —— 否则这个用例在旧实现上必红。
+    DeviceStatusManager manager(nullptr);
+
+    QVERIFY(sendNotify(manager, makeSummary(1, 1, 1, 0x01, 14 /*comm_link*/, 7)));  // 首帧
+    QCOMPARE(manager.pendingQueryCountForTest(), 0);
+
+    QVERIFY(sendNotify(manager, makeSummary(1, 2, 2, 0x02, 14 /*comm_link*/, 3)));  // CHANGE_EVENT
+    QCOMPARE(manager.pendingQueryCountForTest(), 0);
+
+    // 概要过期：只把完好性变成未知（起飞闸 fail-closed），不得兜底查询。
+    manager.setSummaryAgeForTest(10);  // 10 s > kSummaryStaleSec(5)
+    QCOMPARE(manager.pendingQueryCountForTest(), 0);
+}
+
 UT_REGISTER_TEST(DeviceStatusManagerTest, TestLabel::Unit, TestLabel::Vehicle)

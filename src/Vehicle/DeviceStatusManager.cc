@@ -24,10 +24,9 @@ constexpr int kRespHeaderLen = 15;
 constexpr int kPayloadLen = 227;
 constexpr quint8 kInstanceAll = 0xFF;
 
-// SUMMARY flags（03 §3.2）
+// SUMMARY flags（03 §3.2）。只有 FULL_SNAPSHOT 参与重启判定；
+// CHANGE_EVENT/MANIFEST_CHANGED 不再驱动查询（2026-12-02 裁定，见类头注释）。
 constexpr quint8 kFlagFullSnapshot = 0x01;
-constexpr quint8 kFlagChangeEvent = 0x02;
-constexpr quint8 kFlagManifestChanged = 0x04;
 
 // 记录公共头 flags（02 §1.11）：bit0 STATUS_IS_CLASS_LEVEL / bit1 TIMESTAMP_VALID /
 // bit2 VALUE_INVALID / bit3 DEVICE_ID_VALID。
@@ -36,9 +35,6 @@ constexpr quint8 kFlagManifestChanged = 0x04;
 //    （2026-12-01 审查发现，原实现按 0x01 读）。
 constexpr quint8 kRecFlagValueInvalid = 0x04;
 constexpr quint8 kRecFlagTimestampValid = 0x02;
-
-// 关键类：状态变化后立即查询（03 §6.2）
-constexpr int kKeyClasses[] = {5 /*gps*/, 6 /*battery*/, 8 /*esc_motor*/, 100 /*comm_link*/};
 
 quint16 leU16(const uint8_t* p)
 {
@@ -506,10 +502,9 @@ void DeviceStatusManager::handleNotify(const mavlink_message_t& message)
         emit devicesChanged();
     }
 
-    const bool changeEvent = (summary.flags & (kFlagChangeEvent | kFlagManifestChanged)) != 0;
-    if (first || changeEvent) {
-        _scheduleKeyClassQueries();
-    }
+    // ‼️ 这里**不再**按首帧/CHANGE_EVENT/MANIFEST_CHANGED 自动入队查询（2026-12-02 用户裁定）：
+    //    持续故障会在每个变化事件上反复触发，而查询结果只落在设备状态页/记录缓存里，
+    //    没有展示渠道时完全是空转；详细值一律由界面按需查询（`queryDeviceClass`）。
 }
 
 // ---------------------------------------------------------------------------
@@ -792,16 +787,6 @@ void DeviceStatusManager::queryDeviceClass(int code)
     _enqueueQuery(code);
 }
 
-void DeviceStatusManager::_scheduleKeyClassQueries()
-{
-    for (const int code : kKeyClasses) {
-        const CatalogEntry* entry = _catalogEntry(code);
-        if (entry && !entry->virtualDevice && (classStatusFromBitmap(_devStatus, entry->bit) != 0)) {
-            _enqueueQuery(code);
-        }
-    }
-}
-
 int DeviceStatusManager::retryBackoffMs(int failedAttempts)
 {
     // 03 §6.2：失败退避 1 s → 2 s → 5 s。`failedAttempts` 是刚失败的那次尝试（首次为 0）；
@@ -941,10 +926,8 @@ void DeviceStatusManager::_uiTick()
         emit summaryChanged();
     }
 
-    if (_summaryAgeSec > kSummaryStaleSec) {
-        // 长期收不到 SUMMARY：关键类 1 Hz 兜底查询（03 §6.2）。
-        _scheduleKeyClassQueries();
-    }
+    // 概要过期只把 `integrityStatus()` 变成 -1（未知，起飞闸 fail-closed），
+    // 不自动发查询：查询换不回 SUMMARY，反而在故障持续时无限滚动（2026-12-02 裁定）。
 }
 
 void DeviceStatusManager::_clearRecords()

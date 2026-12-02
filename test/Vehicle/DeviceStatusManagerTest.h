@@ -69,4 +69,7 @@ private slots:
     /// 同一类别已有更新的在途查询时，旧 query_id 的迟到响应必须丢弃（03 §7）：
     /// 否则会覆盖新记录的缓存并提前发 `classQueryFinished`。
     void _testStaleResponseIgnoredWhileNewerActive();
+    /// 2026-12-02 用户裁定：SUMMARY 无论首帧、CHANGE_EVENT 还是概要过期，都**不得**
+    /// 自动入队 80011；详细值只由界面按需查询。
+    void _testSummaryDoesNotAutoQuery();
 };
