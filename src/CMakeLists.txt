@@ -19,6 +19,7 @@ qt_add_qml_module(QGroundControlModule
     QML_FILES
         MainWindow/MainWindow.qml
         MainWindow/MainWindowSavedState.qml
+        MainWindow/StartupLogoEffect.qml
         Auth/LoginDialog.qml
         Auth/HandoverDialog.qml
         Auth/UnlockDialog.qml

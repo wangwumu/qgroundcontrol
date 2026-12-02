@@ -929,4 +929,10 @@ ApplicationWindow {
     // 半透明区域不消费滚轮/触摸，地图仍可缩放拖动；鼠标按钮与键盘由
     // AuthController 的 qApp 事件过滤器吞掉（解锁按钮位置例外）。
     LockScreenOverlay {}
+
+    // 启动徽标：正中显示透明 A 标，停留 2 秒后放大穿越 A 的透明三角。
+    // z 高于锁屏层，单元测试 / simple-boot-test 下由组件内部自动禁用。
+    StartupLogoEffect {
+        anchors.fill: parent
+    }
 }
