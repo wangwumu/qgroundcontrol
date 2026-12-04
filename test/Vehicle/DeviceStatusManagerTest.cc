@@ -496,6 +496,63 @@ void DeviceStatusManagerTest::_testRowCarriesCatalogKey()
     QCOMPARE(row.value(QStringLiteral("key")).toString(), QStringLiteral("comm_link"));
 }
 
+void DeviceStatusManagerTest::_testCommLinkFailShownAsOk()
+{
+    // 2026-12-04 用户裁定（显示层变通，不是协议改动）：
+    //   类别 100 的 FAIL（字符串 `100`，数值 1）只表示「PX4 没收到 GCS 心跳」。
+    //   在本架构里这是 §2.5 的**结构性恒假**（建链后网关强制拦截 QGC 加密心跳），
+    //   而 QGC 能收到这一帧 80010 本身已证明链路是通的 ⇒ 显示为 OK（`111`）。
+    //   只改写 FAIL：WARN（`110`）/CRITICAL（`101`）携带真实降级/解锁阻断信息，必须保留。
+    auto set3 = [](QByteArray& bitmap, int bit, int value) {
+        const int bitOffset = 3 * bit;
+        const int byteIndex = bitOffset / 8;
+        const int shift = bitOffset % 8;
+        const quint16 word = static_cast<quint16>((value & 0x7) << shift);
+        bitmap[byteIndex] = static_cast<char>(bitmap.at(byteIndex) | (word & 0xFF));
+        if ((shift > 5) && ((byteIndex + 1) < bitmap.size())) {
+            bitmap[byteIndex + 1] = static_cast<char>(bitmap.at(byteIndex + 1) | (word >> 8));
+        }
+    };
+    auto sendBitmap = [](DeviceStatusManager& manager, const QByteArray& bitmap) {
+        QByteArray payload = makeSummary(1, 1, 1, 0);
+        payload.replace(1, 11, bitmap);
+        return sendNotify(manager, payload);
+    };
+
+    // 1) 100 = FAIL，同时电池(bit5)也是 FAIL：只改写 100，不能波及其他类别。
+    {
+        QByteArray bitmap(11, '\0');
+        set3(bitmap, 14, 1);  // comm_link FAIL
+        set3(bitmap, 5, 1);   // battery FAIL
+
+        DeviceStatusManager manager(nullptr);
+        QVERIFY(sendBitmap(manager, bitmap));
+
+        const QVariantList rows = manager.devices();
+        const QVariantMap commLink = rowForCode(rows, 100);
+        QCOMPARE(commLink.value(QStringLiteral("statusCode")).toInt(), 7);
+        QCOMPARE(commLink.value(QStringLiteral("statusText")).toString(), QStringLiteral("正常"));
+        QCOMPARE(commLink.value(QStringLiteral("statusLevel")).toString(), QStringLiteral("ok"));
+
+        const QVariantMap battery = rowForCode(rows, 6);
+        QCOMPARE(battery.value(QStringLiteral("statusCode")).toInt(), 1);
+        // 电池是 C 类：数值 1 读作「空/不可用」（01 §2.1），不是 H 类的「故障/不可用」。
+        QCOMPARE(battery.value(QStringLiteral("statusText")).toString(), QStringLiteral("空/不可用"));
+    }
+
+    // 2) 100 = WARN / CRITICAL：原样保留（这两种不是本条变通的目标）。
+    for (const int code : {3, 5}) {
+        QByteArray bitmap(11, '\0');
+        set3(bitmap, 14, code);
+
+        DeviceStatusManager manager(nullptr);
+        QVERIFY(sendBitmap(manager, bitmap));
+
+        const QVariantMap commLink = rowForCode(manager.devices(), 100);
+        QCOMPARE(commLink.value(QStringLiteral("statusCode")).toInt(), code);
+    }
+}
+
 void DeviceStatusManagerTest::_testRecordFlagBits()
 {
     // 02 §1.11：bit0 STATUS_IS_CLASS_LEVEL / bit1 TIMESTAMP_VALID / bit2 VALUE_INVALID。

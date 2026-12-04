@@ -20,6 +20,12 @@ namespace {
 constexpr int kSummaryV1Len = 23;  // type=0：29 类 × 3 bit = 11 B 位图
 constexpr int kSummaryV2Len = 24;  // type=2：30 类 × 3 bit = 12 B 位图（含虚拟类 015）
 constexpr int kVirtualClassBit = 29;
+
+// 2026-12-04 用户裁定：类别 100（通信链路）需要一条显示层变通（见 `devices()`）。
+constexpr int kCommLinkCode = 100;
+constexpr int kStatusFail = 1;  // 字符串 `100`（b0 在左），数值 1
+constexpr int kStatusOk = 7;    // 字符串 `111`
+
 constexpr int kRespHeaderLen = 15;
 constexpr int kPayloadLen = 227;
 constexpr quint8 kInstanceAll = 0xFF;
@@ -352,9 +358,20 @@ QVariantList DeviceStatusManager::devices() const
             continue;  // 虚拟类无实例/无查询入口；完好性单独经 integrity* 属性给状态条与应急判据
         }
 
-        const int status = classStatusFromBitmap(_devStatus, entry.bit);
+        int status = classStatusFromBitmap(_devStatus, entry.bit);
         if (status == 0) {
             continue;  // 未安装隐藏（01 §6.5）
+        }
+
+        // 2026-12-04 用户裁定（**显示层变通，不是协议/飞控改动**）：
+        // 类别 100（通信链路）的 FAIL（字符串 `100`，数值 1）只表示「PX4 没收到 GCS 心跳」。
+        // 在本架构里这是 §2.5 的**结构性恒假**——建链后 mavp2p 强制拦截 QGC 的加密心跳，
+        // 80005 登记心跳又只到网关、不转发给 PX4 ⇒ 握手窗口一过，PX4 必然报 FAIL。
+        // 而 QGC 能收到这一帧 80010 本身已证明链路是通的，该 FAIL 不携带其他信息 ⇒ 显示为 OK。
+        // ‼️ 只改写 FAIL：WARN/CRITICAL（真降级 / `NAV_DLL_ACT > 0` 时的解锁阻断）必须原样保留。
+        // 原始位图与落库值不动；PX4 侧仍是 001。
+        if ((entry.code == kCommLinkCode) && (status == kStatusFail)) {
+            status = kStatusOk;
         }
 
         QVariantMap row;

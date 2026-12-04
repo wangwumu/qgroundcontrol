@@ -35,6 +35,11 @@ private slots:
     void _testClassQueryFinishedSignal();
     /// 界面行带 `key`（图标文件名 `<编号>-<key>.svg` 由它拼出）。
     void _testRowCarriesCatalogKey();
+    /// 2026-12-04 用户裁定：类别 100（通信链路）显示为 FAIL（字符串 `100`，数值 1）时，
+    /// QGC 显示层强制按 OK（`111`）处理——能收到 80010 就证明链路在；该 FAIL 只反映
+    /// PX4 收不到 GCS 心跳（§2.5 网关拦截），不携带其他信息。
+    /// ‼️ 只改写 FAIL；WARN/CRITICAL（真实降级/解锁阻断）必须原样保留。
+    void _testCommLinkFailShownAsOk();
     /// 每条记录的 `fields` 是「一个数据项一行」的列表（名称/值/单位/是否可用），
     /// 由 `DeviceRecordDecoder` 解出，界面直接逐行渲染。
     void _testRecordFieldsExposed();
