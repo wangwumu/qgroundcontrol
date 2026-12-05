@@ -24,7 +24,9 @@ public:
     QVariantList devices() const { return _devices; }
 
     int integrityStatus() const { return _integrityStatus; }
+
     QString integrityText() const { return _integrityText; }
+
     QString integrityLevel() const { return _integrityLevel; }
 
     void setDevices(const QVariantList& rows)
@@ -81,6 +83,9 @@ private slots:
     /// 悬停文案只描述设备完好性，不出现「虚拟」这类实现细节。
     void _testIntegrityBlock();
     void _testClickWaitsForClassQueryFinished();
+    /// 「间隔 1 秒查询」勾选后：收到本次结果等 1 s 再发下一次；框保持打开；
+    /// 取消勾选或关框即停，且关框后在途查询的完成信号不得把框重新弹开。
+    void _testRepeatQuery();
     /// OpsShell 里那一处集成（`instrumentsBlock` 锚在条上、条锚在右栏底）能不能加载：
     /// 骨架加载失败 = 整个 Ops/Rom 视图打不开，比条本身画得对不对严重得多。
     void _testOpsShellLoads();

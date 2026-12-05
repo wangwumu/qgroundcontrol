@@ -200,7 +200,7 @@ Rectangle {
                                             color: root._statusColor(recordColumn._record.statusLevel)
                                         }
                                         QGCLabel {
-                                            // 与右栏弹框一致：没有时间戳时显示「不可用」，不要整条隐藏。
+                                            // 没有时间戳时显示「不可用」，不要整条隐藏。
                                             text:  recordColumn._record.timestampValid
                                                    ? qsTr("机载时刻 %1 ms").arg(recordColumn._record.timestampMs)
                                                    : qsTr("机载时刻不可用")
@@ -216,7 +216,7 @@ Rectangle {
                                         }
                                     }
 
-                                    // 每个数据项独立一行（与右栏查询结果弹框一致）。
+                                    // 每个数据项独立一行。
                                     Repeater {
                                         model: recordColumn._record.fields || []
 

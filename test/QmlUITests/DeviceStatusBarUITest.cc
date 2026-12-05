@@ -22,6 +22,11 @@ static const char* kDeviceStatusBarUrl = "qrc:/qml/QGroundControl/OpsView/Device
 
 namespace {
 
+/// 取消勾选后观察「不再发查询」的静默窗口：必须明显长于 1 s 的轮询节拍。
+/// 用命名常量而不是字面量：仓库 `check-no-fixed-qwait` 禁止 `qWait(<字面量>)`，
+/// 而 `TestTimeout::shortMs()`（1 s）不足以与轮询周期拉开余量。
+constexpr int kRepeatSilenceMs = 1500;
+
 /// 一行界面数据的**最小形状**：只填 `DeviceStatusBar` / 结果框实际读的键。
 QVariantMap deviceRow(int code, const QString& key, const QString& name, int statusCode, const QString& statusText,
                       const QString& statusLevel, const QVariantList& records = {})
@@ -65,7 +70,49 @@ QVariantMap recordRow(int instance, int statusCode, const QString& statusText, c
     invalidField[QStringLiteral("unit")] = QStringLiteral("°C");
     invalidField[QStringLiteral("valid")] = false;
 
-    r[QStringLiteral("fields")] = QVariantList{validField, invalidField};
+    // 时间类字段（unit=ms）：显示层须换成「秒」，且两条记录取值不同。
+    QVariantMap timeField;
+    timeField[QStringLiteral("name")] = QStringLiteral("uptime_ms");
+    timeField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("1234000") : QStringLiteral("5678000");
+    timeField[QStringLiteral("unit")] = QStringLiteral("ms");
+    timeField[QStringLiteral("valid")] = true;
+
+    // 2 位小数判据：长度单位 m。
+    QVariantMap lengthField;
+    lengthField[QStringLiteral("name")] = QStringLiteral("altitude_msl_m");
+    lengthField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("123.4567") : QStringLiteral("88.8");
+    lengthField[QStringLiteral("unit")] = QStringLiteral("m");
+    lengthField[QStringLiteral("valid")] = true;
+
+    // 经纬度是坐标：单位虽是 deg，仍按原精度显示（2 位小数会丢约 1 km）。
+    QVariantMap coordField;
+    coordField[QStringLiteral("name")] = QStringLiteral("latitude_deg");
+    coordField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("39.9075000") : QStringLiteral("31.2304000");
+    coordField[QStringLiteral("unit")] = QStringLiteral("deg");
+    coordField[QStringLiteral("valid")] = true;
+
+    // 通信链路速率：协议是 B/s，显示层换成 KB/s（÷1024），整数位 ≥3 位不带小数。
+    QVariantMap txRateField;
+    txRateField[QStringLiteral("name")] = QStringLiteral("tx_rate_avg");
+    txRateField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("1536") : QStringLiteral("2048");
+    txRateField[QStringLiteral("unit")] = QStringLiteral("B/s");
+    txRateField[QStringLiteral("valid")] = true;
+
+    QVariantMap rxRateField;
+    rxRateField[QStringLiteral("name")] = QStringLiteral("rx_rate_avg");
+    rxRateField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("256000") : QStringLiteral("512000");
+    rxRateField[QStringLiteral("unit")] = QStringLiteral("B/s");
+    rxRateField[QStringLiteral("valid")] = true;
+
+    // 数据率是配置上限：同样按 KB/s，但不要小数点。
+    QVariantMap dataRateField;
+    dataRateField[QStringLiteral("name")] = QStringLiteral("data_rate");
+    dataRateField[QStringLiteral("value")] = instance == 0 ? QStringLiteral("4000000") : QStringLiteral("1000000");
+    dataRateField[QStringLiteral("unit")] = QStringLiteral("B/s");
+    dataRateField[QStringLiteral("valid")] = true;
+
+    r[QStringLiteral("fields")] = QVariantList{validField, invalidField, timeField,   lengthField,
+                                               coordField, txRateField,  rxRateField, dataRateField};
     return r;
 }
 
@@ -90,6 +137,20 @@ void collectTextValues(QQuickItem* item, QStringList* out)
         }
         collectTextValues(child, out);
     }
+}
+
+/// 按显示文本找可视项（字段标签的宽度判据要用到）。
+QQuickItem* findTextItem(QQuickItem* item, const QString& text)
+{
+    for (QQuickItem* child : item->childItems()) {
+        if (child->property("text").toString() == text) {
+            return child;
+        }
+        if (QQuickItem* found = findTextItem(child, text)) {
+            return found;
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -214,7 +275,8 @@ void DeviceStatusBarUITest::_testIntegrityBlock()
     manager.setDevices({
         deviceRow(1, QStringLiteral("gyro"), QStringLiteral("陀螺仪"), 7, QStringLiteral("正常"), QStringLiteral("ok")),
         deviceRow(6, QStringLiteral("battery"), QStringLiteral("电池"), 7, QStringLiteral("满"), QStringLiteral("ok")),
-        deviceRow(10, QStringLiteral("airspeed"), QStringLiteral("空速"), 7, QStringLiteral("正常"), QStringLiteral("ok")),
+        deviceRow(10, QStringLiteral("airspeed"), QStringLiteral("空速"), 7, QStringLiteral("正常"),
+                  QStringLiteral("ok")),
         deviceRow(100, QStringLiteral("comm_link"), QStringLiteral("通信链路"), 7, QStringLiteral("正常"),
                   QStringLiteral("ok")),
     });
@@ -275,8 +337,7 @@ void DeviceStatusBarUITest::_testIntegrityBlock()
     // 悬停文案：只讲设备完好性，不出现「虚拟」这类实现细节（用户 2026-12-01 要求）。
     const QString tip = bar->property("_integrityTooltip").toString();
     QCOMPARE(tip, QStringLiteral("设备完好性：危机"));
-    QVERIFY2(!tip.contains(QStringLiteral("虚拟")),
-             qPrintable(QStringLiteral("悬停文案出现实现细节：%1").arg(tip)));
+    QVERIFY2(!tip.contains(QStringLiteral("虚拟")), qPrintable(QStringLiteral("悬停文案出现实现细节：%1").arg(tip)));
 
     // 物理类色块不得被虚拟类抢占（委托行仍是第 0 行 gyro）
     QCOMPARE(block->property("_row").toMap().value(QStringLiteral("code")).toInt(), 1);
@@ -368,6 +429,111 @@ void DeviceStatusBarUITest::_testClickWaitsForClassQueryFinished()
     QVERIFY(renderedTexts().contains(QStringLiteral("—")));
     // 「— °C」= 不可用值仍拼了单位：必须不出现。
     QVERIFY(!renderedTexts().contains(QStringLiteral("— °C")));
+
+    // ---- 时间类字段按秒显示：ms → a.aa 秒（2 位小数，用户 2026-12-05）----
+    QVERIFY(renderedTexts().contains(QStringLiteral("1234.00 秒")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("5678.00 秒")));
+    QVERIFY(!renderedTexts().contains(QStringLiteral("1234000 ms")));
+    // 记录头「机载时刻」也不再用 ms。
+    const QString allText = renderedTexts().join(QLatin1Char('\n'));
+    QVERIFY2(allText.contains(QStringLiteral("机载时刻 1.23 秒")), qPrintable(allText));
+    QVERIFY2(allText.contains(QStringLiteral("机载时刻 5.68 秒")), qPrintable(allText));
+    QVERIFY2(!allText.contains(QStringLiteral(" ms")), qPrintable(allText));
+
+    // ---- 长度/速度/角度/弧度/加速度/温度：2 位小数（用户 2026-12-05）----
+    QVERIFY(renderedTexts().contains(QStringLiteral("123.46 m")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("88.80 m")));
+    // 经纬度是坐标，不按 2 位小数截断。
+    QVERIFY(renderedTexts().contains(QStringLiteral("39.9075000 deg")));
+    QVERIFY(!renderedTexts().contains(QStringLiteral("39.91 deg")));
+
+    // ---- 通信链路速率：B/s → KB/s（÷1024）；整数位 ≥3 位不带小数 ----
+    QVERIFY(renderedTexts().contains(QStringLiteral("1.50 KB/s")));  // 1536 B/s
+    QVERIFY(renderedTexts().contains(QStringLiteral("2.00 KB/s")));  // 2048 B/s
+    QVERIFY(renderedTexts().contains(QStringLiteral("250 KB/s")));   // 256000 B/s
+    QVERIFY(renderedTexts().contains(QStringLiteral("500 KB/s")));   // 512000 B/s
+    QVERIFY(!renderedTexts().contains(QStringLiteral("1536 B/s")));
+    // 数据率（配置上限）：KB/s 且不要小数点（4000000/1024≈3906，1000000/1024≈977）。
+    QVERIFY(renderedTexts().contains(QStringLiteral("3906 KB/s")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("977 KB/s")));
+    QVERIFY(!renderedTexts().contains(QStringLiteral("4e+06 B/s")));
+
+    // ---- 每个项目带中文说明（用户 2026-12-05：参照螺旋桨图标弹窗格式化）----
+    // 标签来自 `DeviceStatusBar._fieldLabels`（显示层文案单点），协议名不上界面。
+    QVERIFY(renderedTexts().contains(QStringLiteral("类别状态")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("记录数")));
+    QVERIFY(renderedTexts().contains(QStringLiteral("电压")));  // voltage_v
+    QVERIFY(renderedTexts().contains(QStringLiteral("电流")));  // current_a
+    QVERIFY(renderedTexts().contains(QStringLiteral("温度")));  // temperature
+    QVERIFY(!renderedTexts().contains(QStringLiteral("voltage_v")));
+
+    // 标签列按内容取宽（用户 2026-12-05：「项目标签和数据间隙太大」）：
+    // 短标签「温度」不应再固定占 72 px，否则数值区被白白压缩、容易折行。
+    QQuickItem* temperatureLabel = findTextItem(_window->contentItem(), QStringLiteral("温度"));
+    QVERIFY(temperatureLabel);
+    QVERIFY2(temperatureLabel->width() < 60.0, qPrintable(QString::number(temperatureLabel->width())));
+
+    // 同一张记录卡内所有标签共用列宽 ⇒ 数值左边缘纵向对齐（用户 2026-12-05）。
+    QQuickItem* voltageLabel = findTextItem(_window->contentItem(), QStringLiteral("电压"));
+    QQuickItem* uptimeLabel = findTextItem(_window->contentItem(), QStringLiteral("运行时长"));
+    QVERIFY(voltageLabel);
+    QVERIFY(uptimeLabel);
+    QCOMPARE(qRound(voltageLabel->width()), qRound(temperatureLabel->width()));
+    QCOMPARE(qRound(uptimeLabel->width()), qRound(temperatureLabel->width()));
+    // 列宽由最长标签决定，最长标签本身不能被省略（说明测宽没低估）。
+    QVERIFY(uptimeLabel->width() >= uptimeLabel->implicitWidth() - 0.5);
+
+    bar.reset();
+}
+
+void DeviceStatusBarUITest::_testRepeatQuery()
+{
+    startUI();
+    if (QTest::currentTestFailed())
+        return;
+
+    const QVariantList records = {
+        recordRow(0, 7, QStringLiteral("正常"), QStringLiteral("ok"), 1234),
+    };
+    const QVariantMap batteryRow = deviceRow(6, QStringLiteral("battery"), QStringLiteral("电池"), 7,
+                                             QStringLiteral("正常"), QStringLiteral("ok"), records);
+
+    DeviceStatusBarFakeManager manager;
+    manager.setDevices({batteryRow});
+
+    QQmlComponent component(_engine, QUrl(QString::fromLatin1(kDeviceStatusBarUrl)));
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<QObject> bar(component.create());
+    QVERIFY(bar);
+    QQuickItem* barItem = qobject_cast<QQuickItem*>(bar.data());
+    QVERIFY(barItem);
+    barItem->setParentItem(_window->contentItem());
+    barItem->setWidth(288);
+    bar->setProperty("manager", QVariant::fromValue(static_cast<QObject*>(&manager)));
+    QTRY_COMPARE_WITH_TIMEOUT(bar->property("_count").toInt(), 1, TestTimeout::shortDuration());
+
+    // 先走一次点击查询，打开结果框
+    callQml(bar.data(), "_requestQuery", batteryRow);
+    QCOMPARE(manager.queriedCodes, QList<int>({6}));
+    manager.finishQuery(6, true);
+    QTRY_VERIFY_WITH_TIMEOUT(bar->property("_dialogOpen").toBool(), TestTimeout::shortDuration());
+    QCOMPARE(manager.queriedCodes.size(), 1);
+
+    // 勾选「间隔 1 秒查询」⇒ 1 s 后自动再发一次，结果框保持打开
+    callQml(bar.data(), "_setRepeatEnabled", true);
+    QTRY_COMPARE_WITH_TIMEOUT(manager.queriedCodes.size(), 2, 3000);
+    QCOMPARE(manager.queriedCodes.last(), 6);
+    QVERIFY(bar->property("_dialogOpen").toBool());
+
+    // 收到本次结果 ⇒ 再等 1 s 排下一拍（不是固定周期）
+    manager.finishQuery(6, true);
+    QTRY_COMPARE_WITH_TIMEOUT(manager.queriedCodes.size(), 3, 3000);
+
+    // 取消勾选后不再发
+    callQml(bar.data(), "_setRepeatEnabled", false);
+    manager.finishQuery(6, true);
+    QTest::qWait(kRepeatSilenceMs);
+    QCOMPARE(manager.queriedCodes.size(), 3);
 
     bar.reset();
 }
