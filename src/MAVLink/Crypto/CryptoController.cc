@@ -833,9 +833,9 @@ void CryptoController::setResponsibleParty(bool responsible)
         // —— 闩不回落，**跨会话**时本端会一直按上一个站点的 `_monitorDevices` 发 80005 登记心跳：
         // 新会话的飞机登记不上，旧站点的飞机被继续登记。复位后回到 §3.5.4 的既有口径
         // （回退 `_linkedDevices`），新会话的清单由 RomView 的 `setMonitorDevices` 重新推上来。
-        // ⚠️ **生产路径**上这段今天不改任何行为：本仓 QGC 没有登出（`AuthController.cc` 逐字写着
-        //    「当前 QGC 无登出路径，进程内"已登录再换账号登录"不可达；将来若加登出，需一并清理」），
-        //    一次会话内本函数只在登录时被调一次，那时闩必为 false。它是给"将来加登出"预备的。
+        // ⚠️ **生产路径**上这段今天已有真实触发点：QGC 值守用户交接班（`AuthController::_applySession`
+        //    的 handover 分支）会在进程内换登录账号并重新判定责任方，此时若监控清单闩为 true，
+        //    必须在这里作废上一账号的清单。普通登录仍只在登录时调一次（那时闩必为 false）。
         //    ‼️ 但**别**据此说这段"不可达"：单元测试二进制里它是**活的**——`CryptoTest::init()`
         //    每格无条件调本函数，某格用 `setMonitorDevices` 把闩置真之后，**下一格的 `init()`**
         //    就会走进这里把闩清掉。改这段前先想清楚测试侧的可见后果。

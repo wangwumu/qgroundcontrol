@@ -10,6 +10,11 @@ import QGroundControl.FlyView
 Item {
     required property var guidedValueSlider
 
+    /// 是否显示「飞行模式」按钮（含点开的模式下拉抽屉）。
+    /// FlyView 用默认值 true；OpsView/RomView 传 false —— 这两个视图的模式变更
+    /// 一律走各自的业务流（起飞/回航/降落/终止），不允许从工具条直接切模式。
+    property bool showFlightModeIndicator: true
+
     /// 右侧载具遥测指示器区（电池/卫星/RSSI 等）的实际占宽。宿主视图可据此把自绘
     /// 控件让开这块区域——OpsView/RomView 的命令条扩展区就是这么避让的（见 OpsShell.qml）。
     /// 随指示器显隐动态变化：无载具时仅剩两侧边距，建链后为整排图标宽。
@@ -110,7 +115,7 @@ Item {
                     FlightModeIndicator {
                         objectName:         "toolbar_flightModeIndicator"
                         Layout.fillHeight:  true
-                        visible:            _activeVehicle
+                        visible:            control.showFlightModeIndicator && _activeVehicle
                     }
                 }
             }

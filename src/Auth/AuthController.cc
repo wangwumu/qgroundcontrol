@@ -253,22 +253,7 @@ void AuthController::login(const QString& username, const QString& password)
 void AuthController::_onLoginFinished(QNetworkReply* reply)
 {
     if (!QGCNetworkHelper::isSuccess(reply)) {
-        // 优先透出后端返回的具体原因（QGC 设备序列号未登记/停用/站点不匹配 等含差异提示），
-        // 而非通用 "HTTP 403: Forbidden"——否则用户无法区分该去登记设备、恢复设备还是换账号。
-        QString error = QGCNetworkHelper::errorMessage(reply);
-        // 不走 parseJsonReply——它在 reply->error()!=NoError（即任何 4xx/5xx，含 403）时直接返回
-        // 空文档、不 readAll()，导致后端返回的具体 error（序列号未登记/停用/站点不匹配）永远透不出来。
-        // 此处直接读 body：先用 looksLikeJson 排除 nginx/网关错误页，再取后端 error 字段。
-        const QByteArray body = reply->readAll();
-        if (QGCNetworkHelper::looksLikeJson(body)) {
-            const QJsonDocument doc = QJsonDocument::fromJson(body);
-            if (doc.isObject()) {
-                const QString apiError = doc.object().value(QStringLiteral("error")).toString();
-                if (!apiError.isEmpty()) {
-                    error = apiError;
-                }
-            }
-        }
+        const QString error = _apiError(reply);
         _setError(error);
         if (_unlockInProgress) {
             emit unlockFailed(error);
@@ -318,7 +303,23 @@ void AuthController::_onLoginFinished(QNetworkReply* reply)
         return;
     }
 
-    // ---- 正常登录路径 ----
+    _applySession(data, false);
+}
+
+bool AuthController::_applySession(const QJsonObject& data, bool handover)
+{
+    const QString token = data.value(QStringLiteral("token")).toString();
+    if (token.isEmpty()) {
+        const QString error = QStringLiteral("会话响应缺少 token");
+        _setError(error);
+        if (handover) {
+            emit handoverFailed(error);
+        } else {
+            emit loginFailed(error);
+        }
+        return false;
+    }
+
     _token = token;
     _currentUser = data.value(QStringLiteral("username")).toString();
     if (_currentUser.isEmpty()) {
@@ -377,8 +378,9 @@ void AuthController::_onLoginFinished(QNetworkReply* reply)
     //    `setAuthToken`。⇒ 回滚要清的是**上述已写的那一批**，不是"`_loggedIn` 之后的那批"。
     //    （2026-10-04 起登录**不再**装配任何 deviceID 集合——登录响应已不含 `devices`；
     //     此处原先"下方 cacheKey/addLinkedDevice 已执行"那条理由随之失效。）
-    // 已知边界：DeviceKeyManager/PlanUploader 内**先前**会话注入的 token 不在此处理（既有失败分支同样不
-    //    处理）。当前 QGC 无登出路径，进程内"已登录再换账号登录"不可达；将来若加登出，需一并清理。
+    // 已知边界：DeviceKeyManager/PlanUploader 内**先前**会话注入的 token 不在此失败分支处理
+    //    （与普通登录失败同一口径）。交接班成功路径会经本函数末尾的两处 setAuthToken 整体
+    //    改写为接收人的 token；真正的「登出」仍不存在，需另行引入登出/旧 token 吊销机制。
     if (!_roles.contains(QStringLiteral("SITE_ATC"))
         && !_roles.contains(QStringLiteral("ROUTE_MONITOR"))
         && !_roles.contains(QStringLiteral("FLIGHT_SUPERVISOR"))) {
@@ -391,8 +393,8 @@ void AuthController::_onLoginFinished(QNetworkReply* reply)
         _siteId = 0;
         _loggedIn = false;
         // 责任方标志一并收回。**本分支是普通被拒登录路径**——任何无三类角色的账号尝试登录
-        // 都会走到这里，不只是"已登录再换账号登录"（后者才因无登出路径而不可达）。与上面
-        // 清 _roles 同理：不能留下上一账号的责任方身份。注意 setResponsibleParty(false)
+        // 都会走到这里，不只是交接班换账号（后者现在是一条真实可达的「已登录换账号」路径）。
+        // 与上面清 _roles 同理：不能留下上一账号的责任方身份。注意 setResponsibleParty(false)
         // 会**顺带把已建立的加密链路降回 Standby**（见 CryptoController.h 内说明）。
         MAVLinkCrypto::CryptoController::instance()->setResponsibleParty(false);
         if (wasLoggedIn) {
@@ -402,8 +404,12 @@ void AuthController::_onLoginFinished(QNetworkReply* reply)
         _setError(error);
         qCWarning(AuthControllerLog) << "login rejected: 非 QGC 三类身份，已保持未登录";
         // _unlockInProgress 时本函数不会走到这里（解锁分支在更早处 return），故一律发 loginFailed。
-        emit loginFailed(error);
-        return;
+        if (handover) {
+            emit handoverFailed(error);
+        } else {
+            emit loginFailed(error);
+        }
+        return false;
     }
 
     _loggedIn = true;
@@ -474,36 +480,168 @@ void AuthController::_onLoginFinished(QNetworkReply* reply)
     emit rolesChanged();
     emit siteIdChanged();
     emit loginSucceeded();
+    if (handover) {
+        emit handoverCompleted(_currentUser);
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
 // 交接班
 // ---------------------------------------------------------------------------
 
-void AuthController::handover(const QString& receiver)
+QString AuthController::_apiError(QNetworkReply* reply) const
 {
-    if (receiver.isEmpty()) {
+    // 优先透出后端返回的具体原因（口令错误/角色不符/接收人停用 等含差异提示），
+    // 而非通用 "HTTP 400: Bad Request"——交接界面要让用户知道下一步该改什么。
+    // 不走 parseJsonReply：它在 reply->error()!=NoError（任何 4xx/5xx）时直接返回
+    // 空文档、不 readAll()，后端 error 字段永远透不出来。
+    QString error = QGCNetworkHelper::errorMessage(reply);
+    const QByteArray body = reply->readAll();
+    if (QGCNetworkHelper::looksLikeJson(body)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(body);
+        if (doc.isObject()) {
+            const QString apiError = doc.object().value(QStringLiteral("error")).toString();
+            if (!apiError.isEmpty()) {
+                error = apiError;
+            }
+        }
+    }
+    return error;
+}
+
+void AuthController::verifyCurrentPassword(const QString& password)
+{
+    if (password.isEmpty()) {
+        _setError(QStringLiteral("当前操作员密码不能为空"));
+        emit currentPasswordVerifyFailed(errorString());
+        return;
+    }
+    if (serverUrl().isEmpty()) {
+        _setError(QStringLiteral("gcs_server 地址未配置（CryptoSettings）"));
+        emit currentPasswordVerifyFailed(errorString());
+        return;
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("password"), password);
+
+    // 同一时刻只保留一个「验证」请求：后发起的作废旧请求，旧回包不能再生效。
+    cancelVerifyCurrentPassword();
+    QNetworkReply* reply = _postJson(QStringLiteral("/api/auth/verify-password"), body);
+    if (reply == nullptr) {
+        _setError(QStringLiteral("无法发起密码验证请求"));
+        emit currentPasswordVerifyFailed(errorString());
+        return;
+    }
+    _verifyReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        _onVerifyPasswordFinished(reply);
+        reply->deleteLater();
+    });
+    qCDebug(AuthControllerLog) << "verify current password";
+}
+
+void AuthController::cancelVerifyCurrentPassword()
+{
+    if (_verifyReply == nullptr) {
+        return;
+    }
+    QNetworkReply* reply = _verifyReply;
+    _verifyReply = nullptr;   // 先把「当前应答」摘掉，回包进回调即被判为过期
+    reply->abort();
+}
+
+void AuthController::_onVerifyPasswordFinished(QNetworkReply* reply)
+{
+    // 已取消/已被新请求取代：迟到（或 abort 触发）的回包一律作废。
+    if (reply != _verifyReply) {
+        return;
+    }
+    _verifyReply = nullptr;
+
+    if (!QGCNetworkHelper::isSuccess(reply)) {
+        const QString error = _apiError(reply);
+        _setError(error);
+        emit currentPasswordVerifyFailed(error);
+        return;
+    }
+    emit currentPasswordVerified();
+}
+
+void AuthController::handover(const QString& receiver, const QString& password)
+{
+    if (receiver.isEmpty() || password.isEmpty()) {
+        _setError(QStringLiteral("接收人用户名与密码不能为空"));
+        emit handoverFailed(errorString());
         return;
     }
     qCInfo(AuthControllerLog) << "交接班:" << _currentUser << "->" << receiver;
 
     if (serverUrl().isEmpty()) {
-        emit handoverCompleted(receiver);
+        _setError(QStringLiteral("gcs_server 地址未配置（CryptoSettings）"));
+        emit handoverFailed(errorString());
         return;
     }
 
+    // 只发接收人凭据：交班人身份由当前 JWT 决定，服务端不信任请求体里的 from_user。
     QJsonObject body;
-    body.insert(QStringLiteral("from_user"), _currentUser);
     body.insert(QStringLiteral("to_user"), receiver);
+    body.insert(QStringLiteral("to_password"), password);
 
+    // 同一时刻只保留一个交接请求：后发起的作废旧请求，旧回包不得再换会话。
+    cancelHandover();
     QNetworkReply* reply = _postJson(QStringLiteral("/api/auth/handover"), body);
     if (reply == nullptr) {
-        emit handoverCompleted(receiver);
+        _setError(QStringLiteral("无法发起交接班请求"));
+        emit handoverFailed(errorString());
         return;
     }
-    // 尽力而为：不阻塞 UI，不解析响应
-    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-    emit handoverCompleted(receiver);
+    _handoverReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        _onHandoverFinished(reply);
+        reply->deleteLater();
+    });
+}
+
+void AuthController::cancelHandover()
+{
+    if (_handoverReply == nullptr) {
+        return;
+    }
+    QNetworkReply* reply = _handoverReply;
+    _handoverReply = nullptr;   // 先把「当前应答」摘掉，回包进回调即被判为过期
+    reply->abort();
+}
+
+void AuthController::_onHandoverFinished(QNetworkReply* reply)
+{
+    // 已取消/已被新请求取代：迟到（或 abort 触发）的回包不得 _applySession。
+    if (reply != _handoverReply) {
+        return;
+    }
+    _handoverReply = nullptr;
+
+    if (!QGCNetworkHelper::isSuccess(reply)) {
+        const QString error = _apiError(reply);
+        _setError(error);
+        emit handoverFailed(error);
+        return;
+    }
+
+    const QJsonDocument doc = QGCNetworkHelper::parseJsonReply(reply);
+    if (doc.isNull() || !doc.isObject()) {
+        const QString error = QStringLiteral("交接班响应非合法 JSON");
+        _setError(error);
+        emit handoverFailed(error);
+        return;
+    }
+    const QJsonObject obj = doc.object();
+    // 与 login 同解：兼容 {token,...} 顶层与 {data:{token,...}} 包裹两种形态。
+    const QJsonObject data = obj.contains(QStringLiteral("data")) ? obj.value(QStringLiteral("data")).toObject() : obj;
+
+    // _applySession 成功后已经把会话整体换成接收人，并发出 loginSucceeded/handoverCompleted。
+    _applySession(data, true);
 }
 
 // ---------------------------------------------------------------------------

@@ -181,12 +181,31 @@ ApplicationWindow {
         toolDrawer.visible = false
     }
 
+    /// logo 菜单「Fly」的返回目标。
+    ///
+    /// 从 OpsView / RomView 打开的菜单（包括它们上面的工具页，工具页只是
+    /// `toolDrawer` 覆盖层，底层视图仍然 visible）应回到原视图，而不是
+    /// 无条件切到 QGC 默认的 FlyView；从 FlyView/PlanView 打开时仍回 FlyView。
+    function showMenuOriginView() {
+        if (opsView.visible) {
+            showOpsView()
+
+        } else if (romView.visible) {
+            showRomView()
+
+        } else {
+            showFlyView()
+        }
+    }
+
     function showOpsView() {
         flyView.visible = false
         planView.visible = false
         opsView.visible = true
         romView.visible = false
         toolDrawer.visible = false
+        // OpsView/RomView 不显示飞行模式按钮，其抽屉也不得残留在这两个视图上。
+        closeIndicatorDrawer()
     }
 
     function hideOpsView() {
@@ -202,6 +221,8 @@ ApplicationWindow {
         opsView.visible = false
         romView.visible = true
         toolDrawer.visible = false
+        // 同上：模式按钮与其下拉不在这两个视图里出现。
+        closeIndicatorDrawer()
     }
 
     function hideRomView() {
@@ -912,6 +933,16 @@ ApplicationWindow {
     }
 
     QGCPopupDialogFactory {
+        id: handoverReceiverDialogFactory
+        dialogComponent: handoverReceiverDialogComponent
+    }
+
+    Component {
+        id: handoverReceiverDialogComponent
+        HandoverReceiverDialog {}
+    }
+
+    QGCPopupDialogFactory {
         id: unlockDialogFactory
         dialogComponent: unlockDialogComponent
     }
@@ -923,6 +954,7 @@ ApplicationWindow {
 
     function openLoginDialog() { loginDialogFactory.open() }
     function openHandoverDialog() { handoverDialogFactory.open() }
+    function openHandoverReceiverDialog() { handoverReceiverDialogFactory.open() }
     function openUnlockDialog() { unlockDialogFactory.open() }
 
     // 屏幕锁定覆盖层：全屏遮罩 + 解锁按钮。z 最高，压过 toolDrawer/FlyView；

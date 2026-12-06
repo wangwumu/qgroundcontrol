@@ -170,16 +170,12 @@ OpsShell {
     // 本文件是 `OpsShell` 的派生类，可以直接给它写信号处理器。
     // ⚠️ QML 对下划线开头属性的处理器命名是 `on_` + **保持首字符、第二个字母大写**
     //    （先例：`on_ActiveVehicleChanged` / `on_FlightModeChanged`）。
-    // ⚠️ 这个处理器**多久**触发一次［2026-09-23 Task 3 评审订正：原文写"**不是** 2s 心跳"，
-    //    在联机现场**不成立**］：
-    //    `_tasks` 的赋值**带内容指纹守卫**（`OpsShell._fetchOverview` 里 `json !== _tasksJson` 才赋），
-    //    但该指纹是 `JSON.stringify(data)`、**含每个任务的 `latest` 遥测**（`handlers/ops.go` 里
-    //    `item.Latest = h.fetchLatestTelemetry(r.uavID)` 那一处 —— **按符号定位，别按行号**）；而 `OpsShell._fetchOverview` 里
-    //    那段注释**自己就写着**「这一层**挡不住遥测**（`data` 带 `latest`，飞机一动就变）」。
-    //    ⇒ **遥测链活着时，本处理器约每 2s 触发一次**；只有遥测不再产生新行（链路断/静止）
-    //      时载荷才真的静止。
+    // ⚠️ 这个处理器**多久**触发一次：
+    //    `_tasks` 的赋值带内容指纹守卫（`OpsShell._fetchOverview` 里 `json !== _tasksJson` 才赋）。
+    //    2026-12-03 起后台响应**不再携带 `latest` 遥测副本**（遥测只认 MAVLink 报文），
+    //    指纹只在任务/交接等业务字段真的变化时才变 ⇒ 本处理器不再被遥测带着每 2s 跑一次。
     //    ⇒ 入口①**仍然不可省**：它覆盖的是"**视图加载那一刻**飞机与任务就都已在位、
-    //      且此后载荷不再变化"这一路（遥测链断时正是这种情形）。
+    //      且此后载荷不再变化"这一路。
     //    ⚠️ 它与入口③（"飞机**晚于**视图加载才连上"）覆盖的是**不同**场景，
     //      **谁也替代不了谁**［2026-09-23 复评订正：原文写"也正是入口③ 唯一要覆盖的场景"
     //      **是错的** —— 入口① 只在视图加载那一刻跑一次，按定义覆盖不到"之后才连上"这一路；
@@ -2001,14 +1997,11 @@ OpsShell {
     ///    本函数**不调** `selectRoute`：marker 那条路调它，但 `selectTask` 在站点视图里
     ///    本来就跳过 `_selectedRouteId`（同 `routeLayersEnabled` 闸），这里跟它保持一致。
     ///
-    /// 坐标**报文源优先**（与全系统口径一致：飞机位置吃报文不吃库）：
+    /// 坐标**只认报文**（2026-10-03 裁定；2026-12-03 起后台轮询载荷也不再带遥测副本）：
     ///   · 载具在线且已定位 ⇒ `vehicle.coordinate`；
-    ///   · 否则回落 `task.latest` —— 后端 `ops.go` 的 `fetchLatestTelemetry`，按
-    ///     `ORDER BY te.timestamp DESC, te.id DESC LIMIT 1` 取的**最后一帧遥测位置**，
-    ///     **无相位过滤**（不是"落地位置"）。与骨架 `_firstTaskCoord()`（开局取景）同一口径。
-    ///     ⚠️ `task.latest.lat` 同时当**真值判据**用（既有同款写法）：`lat` 恰为 0 时这一支
-    ///     也不成立 ⇒ 赤道上的真位置同样取不到。这是继承来的口径，不在这里单独"修"。
-    ///   · 两者都没有（载具掉了心跳、库里也没这一架）⇒ **不动地图**。
+    ///   · 否则（载具未建链 / 掉心跳 / 尚无定位）⇒ **不动地图**。
+    ///     ‼️ 不再回落 `task.latest`：库里的最后一帧位置与"飞机此刻在哪"无关，
+    ///     把地图移过去只会制造一个位置陈旧的假焦点。
     ///
     /// 两道 `isValid` 是**防御**，不是"修一个已观测到的毛病"。2026-10-02 用探针
     /// （`/tmp/probe_center_invalid.qml`，offscreen）实测 `Map.center` 对无效坐标的反应：
@@ -2023,7 +2016,7 @@ OpsShell {
     ///   （`Vehicle.cc` 里那段 `_coordinate.setLatitude(highLatency2.latitude / 1E7)`
     ///   **没有 fix_type 闸**，而 `_handleGpsRawInt` 那条有 `>= GPS_FIX_TYPE_3D_FIX`）。
     ///   ‼️ 「路径存在」已 grep 确认，「**这些飞机会不会真发 HIGH_LATENCY2 且带 0**」**未实测**
-    ///   ——不据此加判据；先按现状记在这里（`task.latest` 那支因真值判据已天然排除 lat=0）。
+    ///   ——不据此加判据；先按现状记在这里。
     function _focusMapOnInbound(task) {
         if (!task) return
         var sec = OpsCommon.siteSection(task, _outbound, _inbound, _mySiteId, _handoverById)
@@ -2033,8 +2026,6 @@ OpsShell {
         var v = (vs && vs.count > 0) ? OpsCommon.matchDeviceToVehicle(task, vs) : null
         if (v && v.coordinate && v.coordinate.isValid) {
             c = v.coordinate
-        } else if (task.latest && task.latest.lat) {
-            c = QtPositioning.coordinate(task.latest.lat, task.latest.lon)
         }
         if (c === null || !c.isValid) return
         _mapFollowFirst = false

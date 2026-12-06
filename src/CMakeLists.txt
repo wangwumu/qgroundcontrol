@@ -22,6 +22,7 @@ qt_add_qml_module(QGroundControlModule
         MainWindow/StartupLogoEffect.qml
         Auth/LoginDialog.qml
         Auth/HandoverDialog.qml
+        Auth/HandoverReceiverDialog.qml
         Auth/UnlockDialog.qml
         Auth/LockScreenOverlay.qml
     IMPORTS

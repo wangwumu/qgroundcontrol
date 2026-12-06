@@ -1453,8 +1453,9 @@ function resolvePosition(vehicle, vehicleCoord) {
 // 设备行（`device`）与任务行（`task`）用的是同一个字段、同一个查法，故两处共用本函数
 // （`OpsView.qml` 原来的 `_vehicleForTask()` 是它的逐字复制，已并入）。
 // ⚠️ 是 **deviceID**（MAVLink 帧头那个 32 位数），**不是 `uav_no`、不是 `uav_id`**
-//    ——库里的 `table_uav.device_id` 就是这个值。用错字段的后果是永远匹配不上，
-//    而匹配不上时的回退正好是 REST `latest` ⇒ 界面看起来完全正常，只是永远不实时。
+//    ——库里的 `table_uav.device_id` 就是这个值。用错字段的后果是永远匹配不上；
+//    2026-12-03 起也没有 REST 兜底了 ⇒ 表现是**地图上根本没有这架飞机的 marker**，
+//    而且没有任何报错——所以字段名一定要对。
 function matchDeviceToVehicle(device, vehicles) {
     if (!device || !vehicles) return null
     var want = Number(device.device_id)

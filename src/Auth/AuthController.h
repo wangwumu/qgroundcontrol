@@ -6,7 +6,9 @@
 /// - 登录：POST {cryptoGcsServerUrl}/api/auth/login（用户名 + 密码）→ 后台验证；
 ///   成功后保存会话 token、当前用户，并把返回的「设备密钥集合」逐条写入
 ///   DeviceKeyManager 内存缓存（QHash<DeviceID, Key>，不落地）。
-/// - 交接班：记录当前用户 → 接收人（尽力 POST /api/auth/handover）。
+/// - 交接班：两步凭据校验。先 POST /api/auth/verify-password 验证当前操作员口令；
+///   再 POST /api/auth/handover 校验接收人凭据。成功后用接收人的 token/画像整体替换
+///   内存会话（QGC 仍由同一台机器值守，但当前操作员变成接收人）。
 /// - 屏幕锁定：锁定态通过 `qApp` 事件过滤器吞掉鼠标按钮 + 键盘 + 快捷键，
 ///   放行滚轮(Wheel)与触摸(Touch)以保留地图缩放/拖动；解锁按钮位置例外放行。
 /// - 会话仅存内存，重启 QGC 需重新登录（不持久化）。
@@ -98,8 +100,21 @@ public:
     /// 登录：POST /api/auth/login。成功后解析 token + devices(设备密钥集合) 并内存缓存。
     Q_INVOKABLE void login(const QString& username, const QString& password);
 
-    /// 交接班：记录当前用户 → 接收人（尽力 POST /api/auth/handover，不阻塞 UI）。
-    Q_INVOKABLE void handover(const QString& receiver);
+    /// 交接班第一步：校验当前操作员口令（POST /api/auth/verify-password）。
+    /// 只验证、不签发新 token、不改 last_login_at——交接尚未发生。
+    Q_INVOKABLE void verifyCurrentPassword(const QString& password);
+
+    /// 放弃在途的「验证当前口令」请求。超时或对话框关闭时调用：
+    /// 迟到的回包不得再触发 currentPasswordVerified（否则会凭空弹出接收人对话框）。
+    Q_INVOKABLE void cancelVerifyCurrentPassword();
+
+    /// 交接班第二步：校验接收人凭据并完成交接（POST /api/auth/handover）。
+    /// 成功后服务端返回接收人的 token/画像，本端整体替换会话并发出 handoverCompleted。
+    Q_INVOKABLE void handover(const QString& receiver, const QString& password);
+
+    /// 放弃在途的交接班请求。超时或对话框关闭时调用：
+    /// 迟到的回包不得再 _applySession——否则用户已取消/超时，值守身份仍被静默换掉。
+    Q_INVOKABLE void cancelHandover();
 
     /// 锁定屏幕：置锁定态 + 安装 qApp 事件过滤器。
     Q_INVOKABLE void lockScreen();
@@ -131,7 +146,10 @@ signals:
     void loginFailed(const QString& error);
     void unlockSucceeded();
     void unlockFailed(const QString& error);
+    void currentPasswordVerified();
+    void currentPasswordVerifyFailed(const QString& error);
     void handoverCompleted(const QString& receiver);
+    void handoverFailed(const QString& error);
 
 protected:
     /// 屏幕锁定的输入过滤：吞鼠标按钮 + 键盘 + 快捷键，放行滚轮/触摸/移动。
@@ -140,6 +158,13 @@ protected:
 private:
     QNetworkReply* _postJson(const QString& path, const QJsonObject& body);
     void _onLoginFinished(QNetworkReply* reply);
+    void _onVerifyPasswordFinished(QNetworkReply* reply);
+    void _onHandoverFinished(QNetworkReply* reply);
+    /// 把登录/交接响应里的 token 与用户画像写入内存会话。
+    /// handover=true 时失败发 handoverFailed 而非 loginFailed；成功时额外发 handoverCompleted。
+    bool _applySession(const QJsonObject& data, bool handover);
+    /// 从失败响应里取出后端 `error` 字段；取不到时退回 QGCNetworkHelper 的通用文案。
+    QString _apiError(QNetworkReply* reply) const;
     void _onUnlockFinished(QNetworkReply* reply);
     /// 事件坐标是否落在锁定覆盖层「解锁按钮」上（该按钮在锁定时保持可点）。
     bool _isOnUnlockButton(QObject* watched, QEvent* event) const;
@@ -159,6 +184,10 @@ private:
     QString _deviceSerialForAuth() const;
 
     QNetworkAccessManager* _networkManager = nullptr;
+    /// 在途请求的「当前应答」。回调只处理仍等于它的 reply；取消时先置空再 abort，
+    /// 迟到/被放弃的回包在回调入口直接返回（不 emit、不改会话）。
+    QNetworkReply* _verifyReply = nullptr;
+    QNetworkReply* _handoverReply = nullptr;
     QString _token;                 ///< 会话 token（仅内存）
     QString _currentUser;
     QString _displayName;           ///< display_name（命令条显示名；回退 username）

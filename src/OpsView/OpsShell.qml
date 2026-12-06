@@ -119,10 +119,10 @@ Item {
     /// null = 本次会话从未成功过——那时的提示必须说清"还没有数据"，不能只报错误码，
     /// 否则用户会把"从来没加载过"读成"刚才抖了一下"。
     property var    _overviewUpdatedAt: null
-    // 地图 L1 航线的**几何数据源**：只含任务身份 + 航点，**不含 `latest` 遥测**。
-    /// ‼️ 为什么要跟 `_tasks` 分开：`_tasks` 带 `latest`，飞机每动一次内容就变 ⇒ 换身份
-    ///    ⇒ 航线**陪着一起销毁重建**（离屏探针实测：只改一条 `latest`，4 条线全量 +4/−4）。
-    ///    而航线画的是航点，与遥测无关 —— 飞机在飞时这个空转每 2s 发生一次。
+    // 地图 L1 航线的**几何数据源**：只含任务身份 + 航点，**不含状态/交接等非几何字段**。
+    /// ‼️ 为什么要跟 `_tasks` 分开：`_tasks` 带状态/交接等字段，业务状态一变内容就变 ⇒ 换身份
+    ///    ⇒ 航线**陪着一起销毁重建**（离屏探针实测：只改一条非几何字段，4 条线全量 +4/−4）。
+    ///    而航线画的是航点，与任务状态无关 —— 状态变化时这个空转本来每轮都会发生。
     ///    这里再用**内容指纹**兜一层：几何没变就保持原数组身份。
     /// ⚠️ `_taskGeom` 的元素是**新建的 JS 对象**，但 `waypoints` 仍指向原数组（不复制）。
     /// ⚠️ 本属性**必须由 `_rebuildTaskGeom()` 显式维护**，不要改成读 `_tasks` 的绑定。
@@ -273,8 +273,8 @@ Item {
     //    数组**整体重建一次**；写在委托里则每行各建一次、且与行的存活期纠缠。
     // ⚠️ 但**不要**把这条推广成"`function` 调用不注册绑定依赖"——那句是错的，已证伪：
     //    QML 对 **JS 函数**调用是记录依赖的。反证就在本文件——`center` 的绑定调
-    //    `_firstTaskCoord()`、函数体内读 `_tasks`，而 `_poll()` 每 2s 重赋 `_tasks`，
-    //    它就跟着重估一次；`_routeFitCenter`/`_routeFitZoom` 那套"回读存值"机制**正是
+    //    `_firstTaskCoord()`、函数体内读 `_tasks`，而 `_fetchOverview` 一判出内容变化就重赋
+    //    `_tasks`，它就跟着重估一次；`_routeFitCenter`/`_routeFitZoom` 那套"回读存值"机制**正是
     //    为对抗这个**而存在的。不记录依赖的是 **C++ 的 `Q_INVOKABLE`**，不是 QML/JS 函数。
     //    （本条同时解释了 `routeRowsDimmed()/routeRowsLit()` 写在 `model:` 里为什么有效。）
     readonly property var _routeRows: {
@@ -509,7 +509,7 @@ Item {
 
     // 地图中心跟随：默认跟随首个任务；用户平移地图/点选 marker 后转手动。
     // 手动中心走属性而非直接赋值 opsMap.center —— 直接赋值会破坏 center 绑定，
-    // 且 2s 轮询（_tasks 重建）会触发绑定重估把地图拽回首个任务（抢占用户视野）。
+    // 且 `_tasks` 一旦换身份（真变化）就会触发绑定重估把地图拽回首个任务（抢占用户视野）。
     // ‼️ 「跟随首个任务」现在**只对监控员视图生效**（`center` 绑定里那项带 `routeLayersEnabled &&`
     //    前缀）：站点视图的中心归 §7.4 管，锚点是**本站坐标**（用户诉求「地图中心设置为当前
     //    登陆站点」），不是飞机实时位置。站点视图里 `_mapFollowFirst` 因此成了惰性属性，但
@@ -520,10 +520,12 @@ Item {
     // §7.4 套完视野后**回读**存下来的中心/缩放（仅 `routeLayersEnabled` 的视图会写）。
     // ‼️ 为什么要存：`setVisibleRegion()` 是**从 C++ 侧**写 `center`/`zoomLevel` 的，而这两个
     //    属性在 QML 里挂着绑定。**实测结论（Qt 6.11.1 + `itemsoverlay` 离屏探针）：绑定照旧
-    //    活着、不会被解开** ⇒ 2s 轮询必然重估它们（`_fetchOverview` 无条件 `_tasks = data`，
-    //    空数组也是新对象 ⇒ `var` 属性必然发变更信号），把地图拽回
-    //    `QGroundControl.flightMapPosition`（本机 ini 里是**出厂默认的苏黎世**），航线在 2 秒内
-    //    重新消失。存下来并让 `center`/`zoomLevel` 的绑定**优先**取这里的值，问题就消掉了。
+    //    活着、不会被解开** ⇒ 只要 `_tasks` 换身份（`_fetchOverview` 的内容指纹判出真变了），
+    //    读它的绑定就重估一次，把地图拽回 `QGroundControl.flightMapPosition`
+    //    （本机 ini 里是**出厂默认的苏黎世**），航线重新消失。
+    //    ✅ 2026-12-03 起载荷不带遥测副本，稳态下指纹每轮相同 ⇒ 重估不再每 2s 发生；
+    //    但真变化（新增/结束航班）时依然会，所以这套回读照旧要留。
+    //    存下来并让 `center`/`zoomLevel` 的绑定**优先**取这里的值，问题就消掉了。
     // ⚠️ 写法上仍按"两种语义下都对"来写：绑定活着 ⇒ 重算出同一个值（稳定）；万一哪天 Qt 改了
     //    行为、绑定真断了 ⇒ 这两个属性变成惰性值，也不影响任何东西。**不要**因为"实测说绑定
     //    活着"就把回读那一步删掉——那一步正是这条健壮性的载体。
@@ -723,12 +725,12 @@ Item {
     /// 从 `_tasks` 抽出地图航线要用的**纯几何**（任务身份 + 航点）。遥测不进指纹。
     /// ‼️ 这是 `_tasks` 之上的**第二层**守卫，两层管的不是一回事：
     ///    · `_tasksJson`（`_fetchOverview` 里）吃掉"整条载荷都没变"的空转，护的是 marker + 列表；
-    ///    · 本函数吃掉"航点没变、只是飞机动了"，护的是**航线**——否则飞机在飞时每 2s 白重建一次。
+    ///    · 本函数吃掉"航点没变、只是任务状态变了"，护的是**航线**——否则状态一变就白重建一次。
     /// ⚠️ 指纹**不能**用 `JSON.stringify(g, ["task_id","waypoints"])` 那种 replacer 数组：
     ///    它会把**嵌套**对象的键也一并过滤掉 ⇒ 航点内容被排除在指纹外 ⇒ **航点变了却不重绘**。
     ///    （同 `_rebuildRouteGeom` 的既有教训，那边踩过一次。）
     /// 返回**几何是否真的变了**（`true` = 换了数组身份）。调用方据它决定要不要重套视野：
-    /// 飞机在动只改 `_tasks[i].latest`、不动 `waypoints` ⇒ 指纹不变 ⇒ **不抢用户视野**。
+    /// 业务状态变化只改非几何字段、不动 `waypoints` ⇒ 指纹不变 ⇒ **不抢用户视野**。
     function _rebuildTaskGeom() {
         var g = []
         for (var i = 0; i < _tasks.length; i++) {
@@ -977,8 +979,9 @@ Item {
             //    实测（改动前）：载荷**逐字节相同**时，4 条航线仍每轮新建 4 个，累计 4→8→12→… 无休止。
             //    判据取 delegate 自身的 `Component.onCompleted/onDestruction` 计数，**不是对象指针**
             //    ——销毁后新建可能拿到同一块地址，指针相同会假绿。
-            //    ⚠️ 这一层**挡不住遥测**（`data` 带 `latest`，飞机一动就变），航线的空转由
-            //       `_rebuildTaskGeom()` 那一层挡。两层都要，少一层都不完整。
+            //    ✅ 2026-12-03 起后台响应**不再携带 `latest` 遥测副本**（遥测只认 MAVLink 报文）
+            //       ⇒ 这一层现在能吃掉全部"内容没变"的空转；航线的空转另由
+            //       `_rebuildTaskGeom()` 按**几何指纹**挡——两层各管一件事，都要。
             var json = JSON.stringify(data)
             if (json !== _tasksJson) {
                 _tasksJson = json
@@ -1871,16 +1874,14 @@ Item {
             handoverDialog.open()
         }
     }
-    // 地图中心：首个有效任务坐标，否则全局设置位置兜底。
-    // ⚠️ 这是**唯一**还在读库的一处（`t.latest.lat` 来自 `/api/snapshot/ops/overview`），刻意留着：
-    //    它的用途是**开局那一次取景**，不是"显示飞行器当前位置"——后者（marker、轨迹、
-    //    航向、状态栏、仪表）已全部改吃报文。若这里也改报文，载具尚未建链时地图就没有中心，
-    //    而 `t.waypoints[0]` 兜底虽在、语义却不同（航线起点 ≠ 飞机当前位置）。
-    //    **留待用户裁决**：要不要连初始取景也只认报文。
+    // 地图中心：首个任务的**航线起点**，否则全局设置位置兜底。
+    // ‼️ 这里**不再读** `t.latest`（2026-12-03 用户裁定：QGC 的遥测只认 MAVLink 报文，
+    //    后台轮询载荷不再携带遥测副本）。语义变化是刻意的：载具尚未建链时，地图落到
+    //    航线起点（静态业务几何），而不是库里那行可能已经陈旧几小时的「最后位置」。
+    //    「航线起点 ≠ 飞机当前位置」由此成为**明写**的取舍，不再靠 REST 兜底掩盖。
     function _firstTaskCoord() {
         for (var i = 0; i < _tasks.length; i++) {
             var t = _tasks[i]
-            if (t.latest && t.latest.lat) return QtPositioning.coordinate(t.latest.lat, t.latest.lon)
             if (t.waypoints && t.waypoints.length) return QtPositioning.coordinate(t.waypoints[0].lat, t.waypoints[0].lon)
         }
         return null
@@ -1904,6 +1905,8 @@ Item {
             anchors.fill:       parent
             // 本视图无引导动作滑杆；GuidedActionConfirm 仅在有引导动作时才显示，置 null 安全
             guidedValueSlider:  null
+            // 模式变更只能走本视图的业务流，不暴露工具条上的「飞行模式」按钮及其下拉。
+            showFlightModeIndicator: false
         }
 
         /// 右侧窗口按钮组须让开的遥测指示器区宽。窗口按钮的锚定与命令条可用宽的计算
@@ -2103,7 +2106,7 @@ Item {
                                         : (_tasks.length ? 14 : QGroundControl.flightMapInitialZoom)
             // ‼️ 首项「跟随首个任务」**加了** `routeLayersEnabled &&` 前缀，不是顺手加的：站点视图的
             //    center 现在由 §7.4 钉在本站（用户诉求「地图中心设置为当前登陆站点」），而
-            //    `_firstTaskCoord()` 给的是**飞机实时位置**——两条语义不能共存，留下的是用户点名
+            //    `_firstTaskCoord()` 给的是首个任务的**航线起点**——两条语义不能共存，留下的是用户点名
             //    的那条。加前缀而不是删掉整个分支，是为了让监控员视图**逐字不变**：它 `_tasks`
             //    恒 0 行、这分支从未生效过，但"从未生效"是**实测结论不是结构保证**，不能拿它当
             //    删除的理由（哪天 `view=route` 有数据了，行为就变了）。
@@ -2310,9 +2313,8 @@ Item {
                     id: siteMarker
                     // ‼️ 位置**只吃报文**（用户 2026-09-24 报障：「飞机图标不会在 OpsView 中
                     //    出现」；2026-10-03 进一步裁定「位置/箭头/方向/轨迹都从 mavlink 报文来，
-                    //    不是取数据库」）。`modelData.latest` 来自后端轮询的 `table_telemetry`
-                    //    （最多陈旧 2 s，且 `data_writer` 一旦停写就恒为旧值甚至为 null）；
-                    //    载具坐标则是**逐帧**的 MAVLink 位置。
+                    //    不是取数据库」）。本 delegate 的 `coordinate` 只来自 `_veh.coordinate`；
+                    //    2026-12-03 起后端轮询载荷也不再携带 `latest` 遥测副本，库里没有第二个位置源。
                     //    ‼️ 2026-10-03 已把 `OpsCommon.resolvePosition` 里那条 REST 兜底**删掉**：
                     //    库是报文的派生副本，报文读不到库里也没有新值 ⇒ 兜底只会画出假 marker。
                     //    ⇒ 本 marker **没有位置就不画**（下面 `visible` 那条）。
@@ -2514,10 +2516,10 @@ Item {
                                 // 走属性更新中心（而非直接赋值 opsMap.center）：保留绑定，
                                 // 防止后续轮询/再次点击时中心被不期望地覆盖或绑定失效
                                 _mapFollowFirst = false
-                                // ‼️ 用 `_pos` 而不是 `modelData.latest`：上面那个判据下
-                                //    **可能报文有位置而 REST 没有**（`latest` 为 null），
-                                //    直接取 `.lat` 会抛 TypeError ⇒ 点击**静默失效**。
-                                //    与 `visible` 同源，也保证"点得到的一定画得出来"。
+                                // ‼️ 用 `_pos`（唯一位置源）：`modelData` 里**没有** `latest`
+                                //    （2026-12-03 起轮询载荷不带遥测副本），位置只认 MAVLink 报文。
+                                //    与 `visible` 同源，保证"点得到的一定画得出来"；
+                                //    `null` 判据挡在赋值前，避免对 null 取 `.lat` 抛 TypeError。
                                 if (_pos !== null) {
                                     _mapManualCenter = QtPositioning.coordinate(_pos.lat, _pos.lon)
                                 }
@@ -2580,13 +2582,14 @@ Item {
 
             //-----------------------------------------------------------------
             // L3 航班 marker —— **监控员视图**用（设计文档 §5.1/§5.2/§5.3）
-            // ‼️ 吃 ③ 的 **`devices[]`**（不是 `tasks[]`）：`latest`（位置与**航向**）、
-            //    `event`（异常着色）、`task_id`（关联出航班）、`route_id`（选中淡化）
-            //    **全都只在这个数组里**。
+            // ‼️ 吃 ③ 的 **`devices[]`**（不是 `tasks[]`）：`event`（异常着色）、
+            //    `task_id`（关联出航班）、`route_id`（选中淡化）**只在这个数组里**。
+            //    位置与**航向**不在响应里——只从 MAVLink 报文取（`_veh.coordinate` / `_veh.heading`）；
+            //    2026-12-03 起后台也不再为它们下发 `latest` 遥测副本。
             //    ⚠️ 不要为了"看起来对称"而改吃 `tasks`——两者的字段集不相交，互换只会缺字段。
             //    ⚠️ **着色是唯一的例外**：它按 `task_id` 关联回 `tasks[]` 取**航班**状态色
             //       （`OpsCommon.markerColor`，用户 2026-09-23 定的口径，理由见该函数注释）。
-            //       关联只取颜色，位置与航向仍然只从 `devices[]` 拿（单一位置源约定）。
+            //       关联只取颜色，位置与航向仍然只认报文（单一位置源约定）。
             // ‼️ **恒画全部**，不随选中增减（用户 ⑥ 修正的原始冲突）：选中只改**样式**，
             //    不改**集合**——所以这里的 model 永不经过任何按选中过滤的函数。
             // ✅ 每个 device 都经任务→航线关联而来，`route_id` **必非 null**，没有"无航线飞机"这一支。
@@ -2668,9 +2671,9 @@ Item {
                             // ‼️ 航向旋转放在**这一层**，不放 `Shape` 上：`Shape` 内部那层
                             //    `Scale`（72→24）与 `rotation` 谁先作用取决于 Qt 的变换合并顺序，
                             //    "绕原点还是绕中心"会因此不同。在外层转，只绕 24×24 的中心，没有歧义。
-                            // 航向取**报文**（ATTITUDE.yaw → `Vehicle::heading`），不再读库里的
-                            // `latest.heading`。依赖落在这里读 `_veh.heading.rawValue` 上——
-                            // 挪进函数体就不注册依赖，机头会永远朝第一帧的方向（同 `_veh` 的注释）。
+                            // 航向取**报文**（ATTITUDE.yaw → `Vehicle::heading`）。依赖落在这里读
+                            // `_veh.heading.rawValue` 上——挪进函数体就不注册依赖，机头会永远朝
+                            // 第一帧的方向（同 `_veh` 的注释）。
                             // ⚠️ `heading` 缺失/NaN 时回 0（正北）——不能把 NaN 传给 `rotation`。
                             rotation: {
                                 var h = _veh ? _veh.heading.rawValue : NaN

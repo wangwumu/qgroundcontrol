@@ -64,7 +64,8 @@ ToolIndicatorPage {
                 onClicked: {
                     if (mainWindow.allowViewSwitch()) {
                         mainWindow.closeIndicatorDrawer()
-                        mainWindow.showFlyView()
+                        // 从 OpsView/RomView 打开的菜单回原视图；其余情况回 FlyView。
+                        mainWindow.showMenuOriginView()
                     }
                 }
             }
