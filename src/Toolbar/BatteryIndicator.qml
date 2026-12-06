@@ -1,9 +1,11 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGroundControl
 import QGroundControl.Controls
 import QGroundControl.FactControls
+import QGroundControl.OpsView
 
 //-------------------------------------------------------------------------
 //-- Battery Indicator
@@ -18,7 +20,44 @@ Item {
     property bool       waitForParameters:  false
     property Component  expandedPageComponent
 
-    property var    _activeVehicle:     QGroundControl.multiVehicleManager.activeVehicle
+    // 2026-12-06（MAVLink 周期下行裁剪实施方案 §4.3）：电池图标点击入口改绑
+    // 设备状态 006 查询窗。manifest 未配置 / 80010 未到 ⇒ `_batteryRow` 为 null，
+    // 回退原来的电池详情抽屉。
+    readonly property var _deviceStatus: _activeVehicle ? _activeVehicle.deviceStatus : null
+    /// 由 FlyViewToolBarIndicators 注入的宿主 OpsShell；非空时查询弹框贴右栏
+    /// （与设备状态条的红绿灯查询窗同位置），为空时按窗口居中。
+    property var dialogShell: null
+    readonly property var _batteryRow: {
+        if (!_deviceStatus || !_deviceStatus.manifestConfigured) {
+            return null
+        }
+        var rows = _deviceStatus.devices
+        for (var i = 0; i < rows.length; ++i) {
+            if (rows[i].code === 6) {
+                return rows[i]
+            }
+        }
+        return null
+    }
+    readonly property var _overlay: Overlay.overlay
+
+    /// 与 `DeviceStatusBar.qml` / `EscIndicator.qml` 同一判据：取 statusCode 的 b2b1。
+    /// `11` 绿 / `10` 蓝 / `01` 黄 / `00` 红。`statusLevel` 分不出蓝/黄，不能用。
+    function _statusColor(statusCode) {
+        switch ((statusCode >> 1) & 3) {
+        case 3:  return qgcPal.colorGreen
+        case 2:  return qgcPal.colorBlue
+        case 1:  return qgcPal.colorYellow
+        default: return qgcPal.colorRed
+        }
+    }
+
+    /// 本指示器描述的载具。缺省 = QGC 全局当前载具（FlyView 口径）；OpsShell 经
+    /// FlyViewToolBar → FlyViewToolBarIndicators 注入「选中任务对应的载具」——可能为
+    /// null（未选中/选中机未建链）⇒ 指示器空态，不回退 `activeVehicle`。多机同屏时
+    /// 二者可以不是同一架，判据与右栏红绿灯、`UplinkLightIndicator` 一致。
+    property var    vehicle:            QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var _activeVehicle: vehicle
     property var    _batterySettings:   QGroundControl.settingsManager.batteryIndicatorSettings
     property Fact   _indicatorDisplay:  _batterySettings.valueDisplay
     property bool   _showPercentage:    _indicatorDisplay.rawValue === 0
@@ -186,7 +225,23 @@ Item {
 
     MouseArea {
         anchors.fill:   parent
-        onClicked:      mainWindow.showIndicatorDrawer(batteryPopup, control)
+        onClicked: {
+            if (control._batteryRow) {
+                classDialog.openFor(6)
+            } else {
+                mainWindow.showIndicatorDrawer(batteryPopup, control)
+            }
+        }
+    }
+
+    DeviceClassDialog {
+        id:         classDialog
+        objectName: "deviceClassDialog"
+        manager:    control._deviceStatus
+        // 有右栏宿主时与设备状态条的红绿灯查询窗完全同位同宽（DeviceClassDialog
+        // 内部按 `shell` 的三个几何属性算 x/width/y）；否则挂窗口级 overlay 居中。
+        shell:      control.dialogShell
+        parent:     control.dialogShell ? control.dialogShell : control._overlay
     }
 
     Component {
@@ -312,13 +367,19 @@ Item {
             }
 
             QGCColoredImage {
+                objectName:         "batteryIcon"
                 anchors.top:        parent.top
                 anchors.bottom:     parent.bottom
                 width:              height
                 sourceSize.width:   width
                 source:             getBatterySvgSource()
                 fillMode:           Image.PreserveAspectFit
-                color:              getBatteryColor()
+                // 方案 §4.7（2026-12-06 用户复核后改口径）：006 行存在时图标颜色
+                // 跟 3-bit 状态走，与右栏红绿灯/螺旋桨一致；无行时回退电量阈值色。
+                // ‼️ 电池类的 3/5 是「较高/较低」容量档：60% 会显示黄、40% 蓝，
+                //    与 QGC 常规电量阈值不同——这是与红绿灯保持一致的有意取舍。
+                color:              control._batteryRow ? control._statusColor(control._batteryRow.statusCode)
+                                                        : getBatteryColor()
             }
 
            ColumnLayout {

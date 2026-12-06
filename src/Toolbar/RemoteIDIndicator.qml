@@ -13,9 +13,12 @@ Item {
     anchors.top:    parent.top
     anchors.bottom: parent.bottom
 
-    property bool   showIndicator:      remoteIDManager.available
+    property bool   showIndicator:      remoteIDManager && remoteIDManager.available
 
-    property var    activeVehicle:      QGroundControl.multiVehicleManager.activeVehicle
+    /// 本指示器描述的载具。缺省＝全局当前载具（FlyView 口径）；OpsShell 注入「选中
+    /// 任务对应的载具」，可能为 null（未选中/未建链）⇒ 指示器空态。
+    property var    vehicle:            QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var activeVehicle: vehicle
     property var    remoteIDManager:    activeVehicle ? activeVehicle.remoteIDManager : null
 
     property bool   gpsFlag:            activeVehicle && remoteIDManager ? remoteIDManager.gcsPositionUsable             : false

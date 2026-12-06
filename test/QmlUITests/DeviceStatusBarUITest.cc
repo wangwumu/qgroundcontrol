@@ -459,7 +459,7 @@ void DeviceStatusBarUITest::_testClickWaitsForClassQueryFinished()
     QVERIFY(!renderedTexts().contains(QStringLiteral("4e+06 B/s")));
 
     // ---- 每个项目带中文说明（用户 2026-12-05：参照螺旋桨图标弹窗格式化）----
-    // 标签来自 `DeviceStatusBar._fieldLabels`（显示层文案单点），协议名不上界面。
+    // 标签来自 `DeviceClassDialog._fieldLabels`（显示层文案单点），协议名不上界面。
     QVERIFY(renderedTexts().contains(QStringLiteral("类别状态")));
     QVERIFY(renderedTexts().contains(QStringLiteral("记录数")));
     QVERIFY(renderedTexts().contains(QStringLiteral("电压")));  // voltage_v

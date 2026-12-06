@@ -20,6 +20,21 @@ Item {
     /// 随指示器显隐动态变化：无载具时仅剩两侧边距，建链后为整排图标宽。
     readonly property real indicatorsWidth: flyViewIndicators.width
 
+    /// 指示器查询弹框（005 GPS / 006 电池 / 008 电调）要对齐的宿主 OpsShell，
+    /// 由 OpsShell.qml 注入；FlyView 没有右栏 ⇒ 保持 null，弹框按窗口居中。
+    /// 不在这里读 rightPanelWidth 再传数值：弹框自己需要 shell 的五个属性
+    /// （含 `height` 与两个 gap），传对象才只有一个口径来源。
+    property var dialogShell: null
+
+    /// 指示器要描述的载具；**undefined ⇒ 不注入**，指示器保持缺省（activeVehicle，
+    /// FlyView 口径）；OpsShell 注入 `_selectedVehicle`（可能为 null ⇒ 空态）。
+    /// 口径与右栏设备状态条一致：多机同屏时指示器必须描述"选中任务那架"。
+    property var selectedVehicle: undefined
+
+    /// 是否显示多机选择器。它切 `activeVehicle`，与 OpsShell 的「选中任务」冲突；
+    /// OpsShell 注入 false（FlyView 缺省 true）。
+    property bool allowVehicleSelector: true
+
     /// 左侧原生控件（Q 图标 / 主状态 / 飞行模式）的**实际占宽**。命令条上的自绘扩展区
     /// 靠右停放，必须知道左边占到哪，才能算出"还剩多少可放"（`OpsShell.qml` 用它）。
     /// ⚠️ 建链后飞行模式指示器会冒出来，这个宽度**会变**——别把它当常量缓存。
@@ -153,6 +168,9 @@ Item {
                 FlyViewToolBarIndicators {
                     id:     flyViewIndicators
                     height: parent.height
+                    dialogShell:          control.dialogShell
+                    selectedVehicle:      control.selectedVehicle
+                    allowVehicleSelector: control.allowVehicleSelector
                 }
             }
         }

@@ -22,7 +22,11 @@ Item {
     anchors.bottom: parent.bottom
     visible:        showIndicator
 
-    property var    _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
+    /// 本指示器描述的载具。缺省＝全局当前载具（FlyView 口径）；OpsShell 经
+    /// FlyViewToolBar → FlyViewToolBarIndicators 注入「选中任务对应的载具」，
+    /// 多机同屏时二者可以不是同一架。
+    property var    vehicle:        QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var _activeVehicle: vehicle
     property var    _gpsAggregate:  _activeVehicle ? _activeVehicle.gpsAggregate : null
 
     property var    qgcPal:         QGroundControl.globalPalette
@@ -135,17 +139,17 @@ Item {
                 LabelledLabel {
                     label: qsTr("Jamming")
                     labelText: (_activeVehicle && _activeVehicle.gps) ? (_activeVehicle.gps.jammingState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps.jammingState.value > 0 && _activeVehicle.gps.jammingState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps && _activeVehicle.gps.jammingState.value > 0 && _activeVehicle.gps.jammingState.value < 255
                 }
                 LabelledLabel {
                     label: qsTr("Spoofing")
                     labelText: (_activeVehicle && _activeVehicle.gps) ? (_activeVehicle.gps.spoofingState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps.spoofingState.value > 0 && _activeVehicle.gps.spoofingState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps && _activeVehicle.gps.spoofingState.value > 0 && _activeVehicle.gps.spoofingState.value < 255
                 }
                 LabelledLabel {
                     label: qsTr("Authentication")
                     labelText: (_activeVehicle && _activeVehicle.gps) ? (_activeVehicle.gps.authenticationState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps.authenticationState.value > 0 && _activeVehicle.gps.authenticationState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps && _activeVehicle.gps.authenticationState.value > 0 && _activeVehicle.gps.authenticationState.value < 255
                 }
             }
 
@@ -162,17 +166,17 @@ Item {
                 LabelledLabel {
                     label: qsTr("Jamming")
                     labelText: (_activeVehicle && _activeVehicle.gps2) ? (_activeVehicle.gps2.jammingState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps2.jammingState.value > 0 && _activeVehicle.gps2.jammingState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps2 && _activeVehicle.gps2.jammingState.value > 0 && _activeVehicle.gps2.jammingState.value < 255
                 }
                 LabelledLabel {
                     label: qsTr("Spoofing")
                     labelText: (_activeVehicle && _activeVehicle.gps2) ? (_activeVehicle.gps2.spoofingState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps2.spoofingState.value > 0 && _activeVehicle.gps2.spoofingState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps2 && _activeVehicle.gps2.spoofingState.value > 0 && _activeVehicle.gps2.spoofingState.value < 255
                 }
                 LabelledLabel {
                     label: qsTr("Authentication")
                     labelText: (_activeVehicle && _activeVehicle.gps2) ? (_activeVehicle.gps2.authenticationState.enumStringValue || qsTr("n/a")) : qsTr("n/a")
-                    visible: _activeVehicle.gps2.authenticationState.value > 0 && _activeVehicle.gps2.authenticationState.value < 255
+                    visible: _activeVehicle && _activeVehicle.gps2 && _activeVehicle.gps2.authenticationState.value > 0 && _activeVehicle.gps2.authenticationState.value < 255
                 }
             }
         }

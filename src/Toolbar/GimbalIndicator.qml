@@ -13,13 +13,16 @@ Item {
     anchors.bottom: parent.bottom
     width:          gimbalIndicatorRow.width
 
-    property bool   showIndicator:              gimbalController.gimbals.count
+    property bool   showIndicator:              gimbals ? gimbals.count > 0 : false
 
-    property var    activeVehicle:              QGroundControl.multiVehicleManager.activeVehicle
-    property var    gimbalController:           activeVehicle.gimbalController
-    property var    gimbals:                    gimbalController.gimbals
-    property var    activeGimbal:               gimbalController.activeGimbal
-    property var    multiGimbalSetup:           gimbalController.gimbals.count > 1
+    /// 本指示器描述的载具。缺省＝全局当前载具（FlyView 口径）；OpsShell 注入「选中
+    /// 任务对应的载具」，可能为 null（未选中/未建链）⇒ 指示器空态。
+    property var    vehicle:                    QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var activeVehicle:        vehicle
+    property var    gimbalController:           activeVehicle ? activeVehicle.gimbalController : null
+    property var    gimbals:                    gimbalController ? gimbalController.gimbals : null
+    property var    activeGimbal:               gimbalController ? gimbalController.activeGimbal : null
+    property var    multiGimbalSetup:           gimbals ? gimbals.count > 1 : false
     property bool   joystickButtonsAvailable:   activeVehicle ? joystickManager.activeJoystickEnabledForActiveVehicle : false
     property bool   showAzimuth:                QGroundControl.settingsManager.gimbalControllerSettings.toolbarIndicatorShowAzimuth.rawValue
 
@@ -134,9 +137,19 @@ Item {
                     id:                     gimbalSelectorCombo
                     Layout.fillWidth:       true
                     visible:                multiGimbalSetup
-                    onCurrentIndexChanged:  gimbalController.activeGimbal = gimbalController.gimbals.get(currentIndex)
+                    onCurrentIndexChanged: {
+                        // 注入 null（未选中/未建链）时列表为空，索引复位也会走到这里。
+                        if (gimbalController && gimbals && currentIndex >= 0 && currentIndex < gimbals.count) {
+                            gimbalController.activeGimbal = gimbals.get(currentIndex)
+                        }
+                    }
 
                     function _updateComboModel() {
+                        if (!gimbals) {
+                            gimbalSelectorCombo.model = []
+                            gimbalSelectorCombo.currentIndex = -1
+                            return
+                        }
                         let gimbalModel = []
                         let activeIndex = -1
                         for (var i = 0; i < gimbals.count; i++) {

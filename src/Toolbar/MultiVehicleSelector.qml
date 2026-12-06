@@ -10,7 +10,11 @@ RowLayout {
     id:         control
     spacing:    0
 
-    property bool   showIndicator:        _multipleVehicles
+    /// OpsShell（多机按任务选机）下由 FlyViewToolBarIndicators 注入 false：本选择器
+    /// 切换的是 `activeVehicle`，与「选中任务」是两个口径，并存会让人以为切了飞机、
+    /// 而电池/GPS/螺旋桨并不跟着变。FlyView 缺省 true。
+    property bool   vehicleSelectorEnabled: true
+    property bool   showIndicator:        vehicleSelectorEnabled && _multipleVehicles
     property var    _activeVehicle:       QGroundControl.multiVehicleManager.activeVehicle
     property bool   _multipleVehicles:    QGroundControl.multiVehicleManager.vehicles.count > 1
     property var    _vehicleModel:        [ ]

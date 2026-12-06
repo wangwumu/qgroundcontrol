@@ -1907,6 +1907,16 @@ Item {
             guidedValueSlider:  null
             // 模式变更只能走本视图的业务流，不暴露工具条上的「飞行模式」按钮及其下拉。
             showFlightModeIndicator: false
+            // 工具栏遥测指示器（GPS/电池/电调）的查询弹框贴本视图右栏 ——
+            // 与设备状态条红绿灯查询窗同位置（用户 2026-12-06 要求）。
+            dialogShell:        opsShell
+            // 工具栏遥测指示器跟**选中的无人机**走，与右栏红绿灯同一口径——
+            // 多机同屏时 `activeVehicle` 恒为最先建链那架，选任务不会切换它
+            // （用户 2026-12-06 核对后要求）。选中机未建链 ⇒ null ⇒ 指示器空态。
+            selectedVehicle:    opsShell._selectedVehicle
+            // 多机选择器切的是 `activeVehicle`，与「选任务」是两个口径，本视图不显示；
+            // 否则切了它，电池/GPS/螺旋桨并不会跟着变（用户 2026-12-06 定）。
+            allowVehicleSelector: false
         }
 
         /// 右侧窗口按钮组须让开的遥测指示器区宽。窗口按钮的锚定与命令条可用宽的计算

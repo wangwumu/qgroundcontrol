@@ -15,9 +15,12 @@ Item {
 
     property bool showIndicator: _hasTelemetry
 
-    property var  _activeVehicle:   QGroundControl.multiVehicleManager.activeVehicle
-    property var  _radioStatus:     _activeVehicle.radioStatus
-    property bool _hasTelemetry:    _radioStatus.lrssi.rawValue !== 0
+    /// 本指示器描述的载具。缺省＝全局当前载具（FlyView 口径）；OpsShell 注入「选中
+    /// 任务对应的载具」，可能为 null（未选中/未建链）⇒ 指示器空态。
+    property var  vehicle:          QGroundControl.multiVehicleManager.activeVehicle
+    readonly property var _activeVehicle: vehicle
+    property var  _radioStatus:     _activeVehicle ? _activeVehicle.radioStatus : null
+    property bool _hasTelemetry:    _radioStatus ? _radioStatus.lrssi.rawValue !== 0 : false
 
     QGCColoredImage {
         id:                 telemIcon
