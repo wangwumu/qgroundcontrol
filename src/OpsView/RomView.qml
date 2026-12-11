@@ -1510,25 +1510,34 @@ OpsShell {
                 text: qsTr("将切回原航线任务：飞机飞回离开时的下一个航点，可能掉头飞回已经过的航点。")
             }
             // ‼️ `Flow` 而不是 `RowLayout`（2026-11-22）：弹框宽度与右栏严格相等后，窄栏放不下
-            //    两颗按钮，`RowLayout` 不折行会横向溢出；`Flow` 折行、弹框高度自适应。
+            //    两颗按钮，`RowLayout` 不折行会横向溢出。
+            //    2026-12-11：两颗按钮改由 `OpsCommon.fitRowButtonWidths` 按比例压到行宽内，
+            //    始终保持一行；`Flow` 只作极端窄栏的兜底。
             //    ‼️ `layoutDirection: Qt.RightToLeft` 保持贴右缘的观感 ⇒ **声明顺序反转**
             //    （取消在前 ⇒ 先排到最右），视觉顺序仍是【继续任务】【取消】。
             Flow {
+                id: resumeButtonRow
                 Layout.fillWidth: true
                 layoutDirection: Qt.RightToLeft
                 spacing: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                // 宽度单点在 `OpsCommon.fitRowButtonWidths`（参数见该函数注释）。
+                readonly property var _buttonWidths: OpsCommon.fitRowButtonWidths(
+                    width, spacing,
+                    [resumeCancelBtn.implicitWidth, resumeExecBtn.implicitWidth])
                 // 白 = 取消
                 OpsDialogButton {
+                    id: resumeCancelBtn
                     text: qsTr("取消")
                     kind: "cancel"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: resumeButtonRow._buttonWidths[0]
                     onClicked: { romView._resumePendingTask = null; resumeConfirmDialog.close() }
                 }
                 // 绿 = 继续任务（正常业务流程，非应急/救济）
                 OpsDialogButton {
+                    id: resumeExecBtn
                     text: qsTr("继续任务")
                     kind: "primary"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: resumeButtonRow._buttonWidths[1]
                     onClicked: { resumeConfirmDialog.close(); romView._execResume() }
                 }
             }
@@ -1594,24 +1603,32 @@ OpsShell {
                            + "本操作不可撤销。")
             }
             // ‼️ `Flow` 而不是 `RowLayout`（2026-11-22）：同上，窄栏折行不溢出。
+            //    2026-12-11：按钮宽改由 `OpsCommon.fitRowButtonWidths` 按比例压到行宽内。
             //    ‼️ RTL ⇒ **声明顺序反转**（取消在前 ⇒ 先排到最右），
             //    视觉顺序仍是【确认迫降】【取消】。
             Flow {
+                id: emergencyButtonRow
                 Layout.fillWidth: true
                 layoutDirection: Qt.RightToLeft
                 spacing: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                // 宽度单点在 `OpsCommon.fitRowButtonWidths`（参数见该函数注释）。
+                readonly property var _buttonWidths: OpsCommon.fitRowButtonWidths(
+                    width, spacing,
+                    [emergencyCancelBtn.implicitWidth, emergencyExecBtn.implicitWidth])
                 // 白 = 取消（不改变任何状态）
                 OpsDialogButton {
+                    id: emergencyCancelBtn
                     text: qsTr("取消")
                     kind: "cancel"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: emergencyButtonRow._buttonWidths[0]
                     onClicked: { romView._emergencyPendingTask = null; emergencyLandingConfirmDialog.close() }
                 }
                 // 红 = 迫降（应急处理；`OpsDialogButton` 三档语义里唯一的红档）
                 OpsDialogButton {
+                    id: emergencyExecBtn
                     text: qsTr("确认迫降")
                     kind: "danger"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: emergencyButtonRow._buttonWidths[1]
                     onClicked: {
                         emergencyLandingConfirmDialog.close()
                         romView._execEmergencyLanding()
@@ -1670,22 +1687,29 @@ OpsShell {
                     return head + qsTr("立即停止电机。本机未配备降落伞，飞机将失去动力直接坠落（坠机）。") + tail
                 }
             }
+            // 宽度规则同 `resumeButtonRow`：按比例压到行宽内，始终一行。
             Flow {
+                id: romTerminationButtonRow
                 Layout.fillWidth: true
                 layoutDirection: Qt.RightToLeft
                 spacing: Math.round(16 * ScreenTools.uiTextScaleFactor)
+                readonly property var _buttonWidths: OpsCommon.fitRowButtonWidths(
+                    width, spacing,
+                    [romTerminationCancelBtn.implicitWidth, romTerminationExecBtn.implicitWidth])
                 // 白 = 取消（不改变任何状态）
                 OpsDialogButton {
+                    id: romTerminationCancelBtn
                     text: qsTr("取消")
                     kind: "cancel"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: romTerminationButtonRow._buttonWidths[0]
                     onClicked: { romView._terminationPendingTask = null; flightTerminationConfirmDialog.close() }
                 }
                 // 红 = 执行空中停止（不可撤销的应急处理）
                 OpsDialogButton {
+                    id: romTerminationExecBtn
                     text: flightTerminationConfirmDialog._parachute ? qsTr("确认锁桨抛伞") : qsTr("确认锁桨坠机")
                     kind: "danger"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: romTerminationButtonRow._buttonWidths[1]
                     onClicked: {
                         flightTerminationConfirmDialog.close()
                         romView._execFlightTermination()

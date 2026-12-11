@@ -3518,6 +3518,48 @@ function confirmButtonKind(actionKind) {
 }
 
 //==========================================================================
+// 右栏弹框的按钮行宽度（2026-12-11 用户裁定）
+//==========================================================================
+/// 弹框改为与任务卡同宽同列之后，两颗按钮的**自然宽**（`OpsDialogButton` 的
+/// 取消 96 / 其余 132，各乘 `uiTextScaleFactor`）在默认右栏 15% 的窗口上就放不下：
+/// 1920 宽 ⇒ 右栏 288、弹框 258、内容 234，而 96 + 132 + 16 = 244 ⇒ `Flow`
+/// 把第二颗折到下一行，用户看到「取消 / 确认执行」各占一行（2026-12-11 用户截图）。
+///
+/// 规则（单点）：**先按自然宽排；放不下时按自然宽的比例压缩到行宽内**，
+/// 始终保持一行。压缩后文字仍超出时由 `OpsDialogButton` 的 `elide` 收尾 ——
+/// 宁可截字，不折行。`Flow` 仍保留：行宽尚无效（初建/极窄）时这里返回自然宽，
+/// 由 `Flow` 的折行兜底，不会横向溢出。
+///
+/// @param rowWidth  `Flow.width`（弹框内容宽）
+/// @param spacing   `Flow.spacing`
+/// @param widths    各按钮的 `implicitWidth`，顺序与声明顺序一致
+/// @return 与 `widths` 等长的整数数组；放得下时**原样返回自然宽**
+function fitRowButtonWidths(rowWidth, spacing, widths) {
+    var n = widths.length
+    var natural = []
+    var total = 0
+    for (var i = 0; i < n; ++i) {
+        var w = widths[i]
+        if (typeof w !== "number" || !isFinite(w) || w < 0) w = 0
+        natural.push(w)
+        total += w
+    }
+    if (n === 0 || !(rowWidth > 0) || !(spacing >= 0)) return natural
+    var avail = rowWidth - spacing * (n - 1)
+    if (!(avail > 0) || total <= avail) return natural
+    var out = []
+    var used = 0
+    for (i = 0; i < n; ++i) {
+        // 最后一颗吃掉取整误差，保证总和恰为 avail ⇒ `Flow` 一定不折行。
+        var x = (i === n - 1) ? Math.max(0, avail - used)
+                              : Math.max(0, Math.floor(avail * natural[i] / total))
+        out.push(x)
+        used += x
+    }
+    return out
+}
+
+//==========================================================================
 // 起飞前的设备完好性闸（虚拟类 015，2026-12-02 用户裁定）
 //==========================================================================
 /// 把虚拟类状态码翻译成「禁止起飞」的原因；`111`（7）返回空串 = 放行。

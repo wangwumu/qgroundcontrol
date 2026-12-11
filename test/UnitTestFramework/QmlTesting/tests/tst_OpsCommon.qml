@@ -4756,4 +4756,51 @@ TestCase {
         verify(OpsCommon.takeoffIntegrityBlockText(2).length > 0)
         verify(OpsCommon.takeoffIntegrityBlockText(5).length > 0)
     }
+
+    //-------------------------------------------------------------------------
+    // 右栏弹框的按钮行宽度（2026-12-11 用户裁定）
+    // 两颗按钮先按自然宽排；放不下时按比例压到行宽内，**始终一行**（不折行）。
+    //-------------------------------------------------------------------------
+    function test_fitRowButtonWidths_keepsNaturalWhenTheyFit() {
+        // 默认右栏 15%、1920 宽：内容 234 放不下 244（用户截图里的折行）；
+        // 内容 266（更宽的右栏）则原样保留自然宽。
+        compare(OpsCommon.fitRowButtonWidths(266, 16, [96, 132]).join(","), "96,132")
+        // 恰好相等也算放得下（rowWidth 244 − spacing 16 = avail 228 = 96 + 132）。
+        compare(OpsCommon.fitRowButtonWidths(244, 16, [96, 132]).join(","), "96,132")
+    }
+
+    function test_fitRowButtonWidths_shrinksProportionallyToOneRow() {
+        // 用户截图口径：弹框 258 − padding 24 = 234，间距 16 ⇒ avail 218。
+        var w = OpsCommon.fitRowButtonWidths(234, 16, [96, 132])
+        compare(w.length, 2)
+        // 总和恰为行宽减间距 ⇒ Flow 一定不折行（取整误差由最后一颗吃掉）。
+        compare(w[0] + w[1], 218)
+        // 按自然宽比例：取消 91 / 确认 127（floor(218×96/228)=91）。
+        compare(w[0], 91)
+        compare(w[1], 127)
+        // 压缩不是均分：较宽的那颗仍较宽。
+        verify(w[1] > w[0])
+    }
+
+    function test_fitRowButtonWidths_threeButtonsSumExact() {
+        // 三颗按钮时取整误差也必须吃干净，否则最后一颗被挤到下一行。
+        var w = OpsCommon.fitRowButtonWidths(100, 6, [100, 100, 100])
+        compare(w.join(","), "29,29,30")
+    }
+
+    function test_fitRowButtonWidths_singleButtonClampsToRow() {
+        // 单颗按钮没有间距可扣，直接压到行宽。
+        compare(OpsCommon.fitRowButtonWidths(50, 16, [132]).join(","), "50")
+    }
+
+    function test_fitRowButtonWidths_invalidInputFallsBackToNatural() {
+        // 初建期 `Flow.width` 还是 0 / 未定：原样返回自然宽，交给 Flow 折行兜底，
+        // 绑定会在布局后重算——不能在这里除零或返回 NaN。
+        compare(OpsCommon.fitRowButtonWidths(0, 16, [96, 132]).join(","), "96,132")
+        compare(OpsCommon.fitRowButtonWidths(-5, 16, [96, 132]).join(","), "96,132")
+        // 自然宽全为 0（contentItem 尚未算出来）：原样返回，别除零。
+        compare(OpsCommon.fitRowButtonWidths(100, 0, [0, 0]).join(","), "0,0")
+        // 非数的自然宽按 0 处理，不得让 NaN 漏进宽度。
+        compare(OpsCommon.fitRowButtonWidths(100, 0, [NaN, 100]).join(","), "0,100")
+    }
 }

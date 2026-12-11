@@ -3225,17 +3225,22 @@ Item {
                 text: _handoverActionError
             }
             // ‼️ `Flow` 而不是 `RowLayout`（2026-11-22）：弹框宽度与右栏严格相等后，窄栏
-            //    （平板/手机）放不下「132 + 96 + 8」，`RowLayout` 不折行会横向溢出；`Flow`
-            //    放不下就折行，弹框高度自适应（与 `OpsView` 的确认框同一口径）。
+            //    （平板/手机）放不下「132 + 96 + 8」，`RowLayout` 不折行会横向溢出。
+            //    2026-12-11：两颗按钮改由 `OpsCommon.fitRowButtonWidths` 按比例压到行宽内，
+            //    始终保持一行；`Flow` 只作极端窄栏的兜底（与 `OpsView` 的确认框同一口径）。
             //    ‼️ `layoutDirection: Qt.RightToLeft`：`Flow` 默认从左缘起排，按钮会停靠左缘；
             //    置 RTL 后从右缘往左排，保持「贴右缘」的观感。因此**声明顺序反转**
             //    （主按钮在前 ⇒ 先排到最右），视觉顺序仍是【拒绝】【确认接管/撤回】。
-            //    `width: Math.min(implicitWidth, parent.width)`：极窄栏里单颗按钮也夹到行宽。
             Flow {
+                id: handoverButtonRow
                 Layout.fillWidth: true
                 layoutDirection: Qt.RightToLeft
                 // 行间距也随字号因子走，否则字号缩小时按钮行仍按 8px 排、白白多占宽度。
                 spacing: Math.round(8 * ScreenTools.uiTextScaleFactor)
+                // 宽度单点在 `OpsCommon.fitRowButtonWidths`（参数见该函数注释）。
+                readonly property var _buttonWidths: OpsCommon.fitRowButtonWidths(
+                    width, spacing,
+                    [handoverPrimaryBtn.implicitWidth, handoverRejectBtn.implicitWidth])
                 OpsDialogButton {
                     id: handoverPrimaryBtn
                     /// 这张单据是不是自己提的 ⇒ 主按钮是【撤回】（作废自己的申请）而不是【确认接管】。
@@ -3246,7 +3251,7 @@ Item {
                     //   白 = 不改变状态/作废 ⇒ 【撤回】
                     //   （旧的蓝 `#1f6fd0` 已取消：主操作统一用绿，不再引入第三种色相。）
                     kind: _mine ? "cancel" : "primary"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: handoverButtonRow._buttonWidths[0]
                     onClicked: {
                         var act = _mine ? _cancelHandover : _acceptHandover
                         act(OpsCommon.handoverId(_confirmHandover), function(ok, err) {
@@ -3256,12 +3261,13 @@ Item {
                     }
                 }
                 OpsDialogButton {
+                    id: handoverRejectBtn
                     text: qsTr("拒绝")
                     // 2026-11-07 用户裁定：白 = 取消/拒绝/撤回（不改变状态的一侧）。
                     // ⚠️ 这**不是**回到"白按钮"那个老问题：那次是主操作也没有颜色；
                     //    现在【确认接管】是绿的，白只表示"这一侧是退出"。
                     kind: "cancel"
-                    width: Math.min(implicitWidth, parent.width)
+                    width: handoverButtonRow._buttonWidths[1]
                     // ‼️ 成功分支**什么都不做**（2026-10-10）：关框与清账已由
                     //    `_onHandoverActionSucceeded` 在动作函数**内部**做掉。这里再关一次
                     //    虽无害，但会让"谁负责关这个框"多出一个落点——本轮要消掉的正是这类
